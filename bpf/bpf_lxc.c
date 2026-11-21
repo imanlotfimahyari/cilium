@@ -1095,6 +1095,49 @@ int tail_handle_ipv6(struct __ctx_buff *ctx)
 
 DEFINE_AUX(struct ct_buffer4, cilium_tail_call_buffer4);
 
+#ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
+static __always_inline int
+lxc_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, enum ct_status ct_status,
+		       const struct ct_state *ct_state, struct trace_ctx *trace)
+{
+	struct ipv4_ct_tuple tuple = {};
+	const struct vtep_service_binding4 *binding;
+	struct vtep_service_reply4 reply;
+	fraginfo_t fraginfo = ipfrag_encode_ipv4(ip4);
+	int l4_off = ETH_HLEN + ipv4_hdrlen(ip4);
+	int ret;
+
+	if (ip4->protocol != IPPROTO_TCP || ip4->daddr != CONFIG(router_ipv4).be32)
+		return CTX_ACT_OK;
+	if (ipfrag_is_fragment(fraginfo))
+		return DROP_FRAG_NOSUPPORT;
+	ret = lb4_extract_tuple(ctx, ip4, fraginfo, l4_off, &tuple);
+	if (IS_ERR(ret))
+		return ret;
+	reply = vtep_service_reply_key4(&tuple);
+	if (!vtep_service_port4(reply.router_port))
+		return CTX_ACT_OK;
+
+	if (ip4->ihl != 5 || ct_status != CT_REPLY || !ct_state->from_tunnel ||
+	    ct_state->node_port || ct_state->rev_nat_index ||
+	    ct_state->nat_port || ct_state->proxy_redirect)
+		return DROP_INVALID;
+	binding = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
+	if (!binding || binding->backend_node)
+		return DROP_NAT_NO_MAPPING;
+#ifndef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
+	return DROP_INVALID;
+#else
+	__be32 peer;
+
+	ret = vtep_core_reply_peer4(ctx, &peer);
+	if (IS_ERR(ret) || peer)
+		return DROP_INVALID;
+	return vtep_service_reverse4(ctx, &tuple, &reply, l4_off, binding, trace);
+#endif
+}
+#endif
+
 static __always_inline int
 ipv4_forward_to_destination(struct __ctx_buff *ctx, struct iphdr *ip4,
 			    struct ipv4_ct_tuple *tuple,
@@ -1114,6 +1157,18 @@ ipv4_forward_to_destination(struct __ctx_buff *ctx, struct iphdr *ip4,
 	int ret;
 #ifdef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
 	bool native_local_host = false;
+#endif
+
+#ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
+	if (vtep_service_enabled4()) {
+		void *data, *data_end;
+
+		ret = lxc_vtep_service_reply4(ctx, ip4, ct_status, ct_state, trace);
+		if (ret != CTX_ACT_OK)
+			return ret;
+		if (!revalidate_data(ctx, &data, &data_end, &ip4))
+			return DROP_INVALID;
+	}
 #endif
 
 #ifdef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
@@ -2174,6 +2229,19 @@ ipv4_policy(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 src_label,
 	ret = ct_buffer->ret;
 	l4_off = ct_buffer->l4_off;
 
+#ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
+	if (vtep_service_enabled4()) {
+		verdict = vtep_service_ingress4(ctx, ip4, src_label, from_tunnel);
+		if (IS_ERR(verdict))
+			return verdict;
+#ifndef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
+		if (ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_LOCAL_DELIVERY ||
+		    ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_REMOTE_DELIVERY)
+			return DROP_EP_NOT_READY;
+#endif
+	}
+#endif
+
 	switch (ret) {
 	case CT_REPLY:
 	case CT_RELATED:
@@ -2257,6 +2325,7 @@ ipv4_policy(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 src_label,
 
 		break;
 	}
+
 
 #ifdef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
 	/* Ingress verdict precedes admission; admission precedes publishing CT.

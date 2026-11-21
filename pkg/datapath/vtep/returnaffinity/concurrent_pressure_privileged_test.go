@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission
 
 package returnaffinity
 
@@ -32,7 +33,7 @@ func TestPrivilegedControllerRestartUnderPressure(t *testing.T) {
 		}
 		linkIDs[name] = info.ID
 	}
-	if len(mapIDs) != 18 || len(linkIDs) != 8 {
+	if len(mapIDs) != len(socketMapSpecs(SocketCapacity)) || len(linkIDs) != 8 {
 		t.Fatal("incomplete canonical graph")
 	}
 	maps := map[string]*ebpf.Map{}
@@ -181,5 +182,5 @@ func TestPrivilegedControllerRestartUnderPressure(t *testing.T) {
 			}
 		}
 	}
-	t.Logf("producer completed %d rounds across two controller restarts with unchanged 18-map/8-hook graph", steps.Load())
+	t.Logf("producer completed %d rounds across two controller restarts with unchanged map and tracing-hook identities", steps.Load())
 }

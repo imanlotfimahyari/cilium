@@ -1,11 +1,13 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+/* This file was not reviewed by a human before submission */
 
 #include <bpf/ctx/skb.h>
 #define ENABLE_VTEP_RETURN_SOCKET_AFFINITY 1
 #define ENABLE_VTEP_RETURN_COOKIE_AFFINITY 1
 #ifdef ENABLE_VTEP_RETURN_COOKIE_AFFINITY
 #include "lib/vtep_return_cookie_producer.h"
+#include "lib/vtep_return_service_maps.h"
 #endif
 #include "lib/vtep_return_timewait_producer.h"
 

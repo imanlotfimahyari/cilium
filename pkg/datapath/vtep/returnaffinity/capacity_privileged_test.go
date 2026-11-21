@@ -35,7 +35,7 @@ func TestPrivilegedCapacityReadOnlyAndPressure(t *testing.T) {
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		report := InspectCapacity(ctx, dir)
-		if !report.Complete || report.Atomic || len(report.Maps) != 18 {
+		if !report.Complete || report.Atomic || len(report.Maps) != len(socketMapSpecs(SocketCapacity)) {
 			t.Fatalf("incomplete real-map report: %+v", report)
 		}
 		for _, row := range report.Maps {
@@ -71,7 +71,8 @@ func TestPrivilegedCapacityReadOnlyAndPressure(t *testing.T) {
 		}
 	})
 	for _, spec := range socketMapSpecs(SocketCapacity) {
-		if spec.Name != SocketAdmitMap && spec.Name != SocketRequestMap && spec.Name != TimewaitOwnerMap && spec.Name != TimewaitPacketMap && spec.Name != TimewaitProofMap && spec.Name != CookieLedgerMap && spec.Name != CookieACKMap && spec.Name != CookiePacketMap {
+		if spec.Name != SocketAdmitMap && spec.Name != SocketRequestMap && spec.Name != TimewaitOwnerMap && spec.Name != TimewaitPacketMap && spec.Name != TimewaitProofMap && spec.Name != CookieLedgerMap && spec.Name != CookieACKMap && spec.Name != CookiePacketMap &&
+			spec.Name != ServiceForwardMap && spec.Name != ServiceReverseMap {
 			continue
 		}
 		t.Run(spec.Name, func(t *testing.T) {
@@ -100,7 +101,8 @@ func TestPrivilegedCapacityReadOnlyAndPressure(t *testing.T) {
 				if row.Name == spec.Name {
 					found = row.AtCapacity && row.ObservedEntries != nil && *row.ObservedEntries == spec.MaxEntries &&
 						row.ObservedHeadroom != nil && *row.ObservedHeadroom == 0 && row.Pressure == "full_at_sample"
-					if spec.Name == SocketAdmitMap && row.Stage != "syn_admission" || spec.Name == SocketRequestMap && row.Stage != "request_binding" {
+					if spec.Name == SocketAdmitMap && row.Stage != "syn_admission" || spec.Name == SocketRequestMap && row.Stage != "request_binding" ||
+						(spec.Name == ServiceForwardMap || spec.Name == ServiceReverseMap) && row.Stage != "service_nat" {
 						t.Fatal("pressure attributed to the wrong stage")
 					}
 				}

@@ -1,0 +1,54 @@
+/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
+/* Copyright Authors of Cilium */
+/* This file was not reviewed by a human before submission */
+
+#pragma once
+
+/* These ports on the ingress node's router IP belong to this experiment.
+ * The forward and reverse reservations are never evicted or reassigned
+ * while sockets might still use them. Drain before resetting the maps.
+ */
+struct vtep_service_request4 {
+	__be32 peer;
+	__be32 client;
+	__be32 vip;
+	__be32 backend;
+	__be16 client_port;
+	__be16 vip_port;
+	__be16 backend_port;
+	__u16 pad;
+};
+
+struct vtep_service_reply4 {
+	__be32 backend;
+	__be32 router;
+	__be16 backend_port;
+	__be16 router_port;
+};
+
+struct vtep_service_binding4 {
+	struct vtep_service_request4 request;
+	__be32 backend_node;
+};
+
+struct vtep_service_snat4 {
+	__be32 backend_node;
+	__be16 port;
+	__u16 pad;
+};
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 4096);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__type(key, struct vtep_service_request4);
+	__type(value, struct vtep_service_snat4);
+} cilium_vtep_svc_fwd4 __section_maps_btf;
+
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 4096);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__type(key, struct vtep_service_reply4);
+	__type(value, struct vtep_service_binding4);
+} cilium_vtep_svc_rev4 __section_maps_btf;

@@ -91,6 +91,8 @@ def main():
     p.add_argument("--cookie-object", type=Path)
     p.add_argument("--handoff-object", type=Path)
     p.add_argument("--core-object", type=Path)
+    p.add_argument("--service-core-object", type=Path)
+    p.add_argument("--service-overlay-object", type=Path)
     p.add_argument("--timewait-core-object", type=Path)
     p.add_argument("--timewait-object", type=Path)
     p.add_argument("--timewait-packet-object", type=Path)
@@ -139,6 +141,8 @@ def main():
         p.error("--handoff-object requires --live-tests")
     if args.core_object and not args.live_tests:
         p.error("--core-object requires --live-tests")
+    if (args.service_core_object or args.service_overlay_object) and not args.live_tests:
+        p.error("Service forwarding objects require --live-tests")
     if args.timewait_core_object and not args.live_tests:
         p.error("--timewait-core-object requires --live-tests")
     if args.timewait_object and not args.live_tests:
@@ -268,6 +272,12 @@ if [ -x /livetest ]; then
   if [ -f /socket_core.o ]; then
     export VTEP_RETURN_CORE_OBJECT=/socket_core.o
   fi
+  if [ -f /socket_service_core.o ]; then
+    export VTEP_RETURN_SERVICE_CORE_OBJECT=/socket_service_core.o
+  fi
+  if [ -f /service_overlay.o ]; then
+    export VTEP_RETURN_SERVICE_OVERLAY_OBJECT=/service_overlay.o
+  fi
   if [ -f /socket_timewait_core.o ]; then
     export VTEP_RETURN_TIMEWAIT_CORE_OBJECT=/socket_timewait_core.o
   fi
@@ -342,6 +352,10 @@ poweroff -f
                     out.write(entry("boot/config-" + release, stat.S_IFREG | 0o644, kernel_config.read_bytes()))
             if args.core_object:
                 out.write(entry("socket_core.o", stat.S_IFREG | 0o644, args.core_object.read_bytes()))
+            if args.service_core_object:
+                out.write(entry("socket_service_core.o", stat.S_IFREG | 0o644, args.service_core_object.read_bytes()))
+            if args.service_overlay_object:
+                out.write(entry("service_overlay.o", stat.S_IFREG | 0o644, args.service_overlay_object.read_bytes()))
             if args.timewait_core_object:
                 out.write(entry("socket_timewait_core.o", stat.S_IFREG | 0o644, args.timewait_core_object.read_bytes()))
             if args.timewait_object:

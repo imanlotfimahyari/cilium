@@ -1,0 +1,266 @@
+/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
+/* Copyright Authors of Cilium */
+/* This file was not reviewed by a human before submission */
+
+#pragma once
+
+#if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && (defined(IS_BPF_OVERLAY) || defined(IS_BPF_LXC))
+
+#include "vtep_return_peer.h"
+#include "vtep_return_service_maps.h"
+
+#define VTEP_SERVICE_PORT_MIN 10000
+#define VTEP_SERVICE_PORT_MAX 19999
+#define VTEP_SERVICE_RELAY_MAGIC 0x56545034
+#define VTEP_SERVICE_LOCAL_DELIVERY 0x56544c34
+#define VTEP_SERVICE_REMOTE_DELIVERY 0x56545234
+
+/* Private, non-critical Geneve option used only between Cilium nodes. */
+struct vtep_service_relay_opt {
+	__be16 opt_class;
+	__u8 type;
+	__u8 length;
+	__be32 magic;
+};
+
+static __always_inline bool vtep_service_enabled4(void)
+{
+	return CONFIG(enable_vtep) && CONFIG(enable_bpf_host_routing) &&
+	       CONFIG(tunnel_protocol) == TUNNEL_PROTOCOL_GENEVE &&
+	       !CONFIG(dsr_cfg).enable && NODEPORT_ENABLED;
+}
+
+static __always_inline __be32
+vtep_service_external_peer4(struct __ctx_buff *ctx, __u32 identity)
+{
+	struct bpf_tunnel_key tunnel = {};
+	__be32 peer;
+
+	if (identity != WORLD_ID || ctx_get_tunnel_key(ctx, &tunnel, sizeof(tunnel), 0) < 0 ||
+	    tunnel.tunnel_id != WORLD_ID)
+		return 0;
+	peer = bpf_htonl(tunnel.remote_ipv4);
+	return peer && map_lookup_elem(&cilium_vtep_peers4, &peer) ? peer : 0;
+}
+
+static __always_inline bool vtep_service_port4(__be16 port)
+{
+	__u16 p = bpf_ntohs(port);
+
+	return p >= VTEP_SERVICE_PORT_MIN && p <= VTEP_SERVICE_PORT_MAX;
+}
+
+static __always_inline struct vtep_service_relay_opt vtep_service_relay_opt4(void)
+{
+	return (struct vtep_service_relay_opt) {
+		.opt_class = bpf_htons(0xffee),
+		.type = 1,
+		.length = 1,
+		.magic = bpf_htonl(VTEP_SERVICE_RELAY_MAGIC),
+	};
+}
+
+static __always_inline bool
+vtep_service_relay4(struct __ctx_buff *ctx, __be32 router, __be32 peer)
+{
+	const struct remote_endpoint_info *info;
+	struct vtep_service_relay_opt opt = {};
+	struct vtep_service_relay_opt expected = vtep_service_relay_opt4();
+
+	if (ctx_get_tunnel_opt(ctx, &opt, sizeof(opt)) != sizeof(opt) ||
+	    opt.opt_class != expected.opt_class || opt.type != expected.type ||
+	    opt.length != expected.length || opt.magic != expected.magic)
+		return false;
+
+	info = lookup_ip4_remote_endpoint(router, 0);
+	return info && identity_is_remote_node(info->sec_identity) &&
+	       info->flag_has_tunnel_ep && !info->flag_ipv6_tunnel_ep &&
+	       info->tunnel_endpoint.ip4.be32 == peer;
+}
+
+#ifdef IS_BPF_LXC
+static __always_inline int
+vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
+		      __u32 identity, bool from_tunnel)
+{
+	const struct remote_endpoint_info *info;
+	const struct vtep_service_binding4 *binding;
+	struct bpf_tunnel_key tunnel = {};
+	struct vtep_service_reply4 reply = {};
+	struct tcphdr tcp;
+	__be32 peer;
+	bool local;
+
+	if (ip4->protocol != IPPROTO_TCP)
+		return CTX_ACT_OK;
+	local = ip4->saddr == CONFIG(router_ipv4).be32;
+	info = lookup_ip4_remote_endpoint(ip4->saddr, 0);
+	if (!local && (!info || !info->flag_has_tunnel_ep ||
+		       !identity_is_remote_node(info->sec_identity)))
+		return CTX_ACT_OK;
+
+	if (ctx_load_bytes(ctx, ETH_HLEN + ipv4_hdrlen(ip4), &tcp, sizeof(tcp)) < 0)
+		return DROP_INVALID;
+	if (!vtep_service_port4(tcp.source))
+		return CTX_ACT_OK;
+
+	if (!from_tunnel || identity != WORLD_ID || ip4->ihl != 5 ||
+	    ipfrag_is_fragment(ipfrag_encode_ipv4(ip4)) ||
+	    ctx_get_tunnel_key(ctx, &tunnel, sizeof(tunnel), 0) < 0 ||
+	    tunnel.tunnel_id != WORLD_ID)
+		return DROP_INVALID_IDENTITY;
+	peer = bpf_htonl(tunnel.remote_ipv4);
+	if (!peer)
+		return DROP_NO_TUNNEL_ENDPOINT;
+
+	if (!local) {
+		if (map_lookup_elem(&cilium_vtep_peers4, &peer) ||
+		    !vtep_service_relay4(ctx, ip4->saddr, peer))
+			return DROP_INVALID_IDENTITY;
+		ctx_store_meta(ctx, CB_3, VTEP_SERVICE_REMOTE_DELIVERY);
+		return CTX_ACT_OK;
+	}
+
+	if (ctx_load_meta(ctx, CB_3) != VTEP_SERVICE_LOCAL_DELIVERY ||
+	    !map_lookup_elem(&cilium_vtep_peers4, &peer))
+		return DROP_INVALID_IDENTITY;
+	reply.backend = ip4->daddr;
+	reply.router = ip4->saddr;
+	reply.backend_port = tcp.dest;
+	reply.router_port = tcp.source;
+	binding = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
+	if (!binding || binding->backend_node || binding->request.peer != peer)
+		return DROP_NAT_NO_MAPPING;
+	return CTX_ACT_OK;
+}
+#endif /* IS_BPF_LXC */
+
+#ifdef IS_BPF_OVERLAY
+static __always_inline __be16
+vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router,
+		      __be32 backend_node, bool syn)
+{
+	const struct vtep_service_snat4 *found;
+	const struct vtep_service_binding4 *reverse;
+	struct vtep_service_reply4 reply = {
+		.backend = request->backend,
+		.router = router,
+		.backend_port = request->backend_port,
+	};
+
+	found = map_lookup_elem(&cilium_vtep_svc_fwd4, request);
+	if (!found && syn) {
+		struct vtep_service_binding4 binding = {
+			.request = *request,
+			.backend_node = backend_node,
+		};
+		struct vtep_service_snat4 snat = { .backend_node = backend_node };
+
+		/* Reserve the reply tuple before publishing the forward mapping.
+		 * If another CPU wins the forward insertion, remove only our own
+		 * unpublished reservation and use the winner's binding.
+		 */
+#pragma unroll
+		for (int i = 0; i < 8; i++) {
+			reply.router_port = bpf_htons(__snat_clamp_port_range(
+				VTEP_SERVICE_PORT_MIN, VTEP_SERVICE_PORT_MAX, (__u16)get_prandom_u32()));
+			if (map_update_elem(&cilium_vtep_svc_rev4, &reply, &binding, BPF_NOEXIST))
+				continue;
+			snat.port = reply.router_port;
+			if (map_update_elem(&cilium_vtep_svc_fwd4, request, &snat, BPF_NOEXIST))
+				map_delete_elem(&cilium_vtep_svc_rev4, &reply);
+			break;
+		}
+		found = map_lookup_elem(&cilium_vtep_svc_fwd4, request);
+	}
+	if (!found || found->backend_node != backend_node)
+		return 0;
+
+	reply.router_port = found->port;
+	reverse = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
+	if (!reverse || reverse->backend_node != backend_node ||
+	    reverse->request.peer != request->peer || reverse->request.client != request->client ||
+	    reverse->request.client_port != request->client_port || reverse->request.vip != request->vip ||
+	    reverse->request.vip_port != request->vip_port)
+		return 0;
+	return reply.router_port;
+}
+
+static __always_inline int
+vtep_service_snat_request4(struct __ctx_buff *ctx, const struct vtep_service_request4 *request,
+			    int l4_off, __be32 backend_node)
+{
+	__be32 router = CONFIG(router_ipv4).be32;
+	struct tcphdr tcp;
+	__be16 port;
+	int ret;
+
+	if (!router || ctx_load_bytes(ctx, l4_off, &tcp, sizeof(tcp)) < 0)
+		return DROP_INVALID;
+	port = vtep_service_reserve4(request, router, backend_node,
+				     tcp.syn && !tcp.ack && !tcp.fin && !tcp.rst);
+	if (!port)
+		return DROP_NAT_NO_MAPPING;
+
+	ret = snat_v4_rewrite_headers(ctx, IPPROTO_TCP, ETH_HLEN, true, l4_off,
+				      request->client, router, IPV4_SADDR_OFF, request->client_port,
+				      port, TCP_SPORT_OFF, 0);
+	if (!IS_ERR(ret))
+		ctx_snat_done_set(ctx);
+	return ret;
+}
+#endif /* IS_BPF_OVERLAY */
+
+static __always_inline struct vtep_service_reply4
+vtep_service_reply_key4(const struct ipv4_ct_tuple *tuple)
+{
+	/* lb4_extract_tuple and Cilium CT store TCP ports in reverse order. */
+	return (struct vtep_service_reply4) {
+		.backend = tuple->saddr,
+		.router = tuple->daddr,
+		.backend_port = tuple->dport,
+		.router_port = tuple->sport,
+	};
+}
+
+static __always_inline int
+vtep_service_reverse4(struct __ctx_buff *ctx, struct ipv4_ct_tuple *tuple,
+		      const struct vtep_service_reply4 *reply, int l4_off,
+		      const struct vtep_service_binding4 *binding, struct trace_ctx *trace)
+{
+	struct remote_endpoint_info info = {};
+	struct lb4_reverse_nat frontend = {
+		.address = binding->request.vip,
+		.port = binding->request.vip_port,
+	};
+	__be32 peer = binding->request.peer;
+	const struct vtep_service_snat4 *snat;
+	const struct vtep_socket_peer *destination;
+	union macaddr source = CONFIG(interface_mac);
+	int ret;
+
+	snat = map_lookup_elem(&cilium_vtep_svc_fwd4, &binding->request);
+	if (!snat || snat->port != reply->router_port || snat->backend_node != binding->backend_node)
+		return DROP_NAT_NO_MAPPING;
+	destination = map_lookup_elem(&cilium_vtep_peers4, &peer);
+	if (!destination)
+		return DROP_NO_TUNNEL_ENDPOINT;
+	ret = snat_v4_rewrite_headers(ctx, IPPROTO_TCP, ETH_HLEN, true, l4_off,
+				      reply->router, binding->request.client, IPV4_DADDR_OFF,
+				      reply->router_port, binding->request.client_port, TCP_DPORT_OFF, 0);
+	if (IS_ERR(ret))
+		return ret;
+	ret = __lb4_rev_nat(ctx, ETH_HLEN, l4_off, tuple, &frontend, false, true);
+	if (IS_ERR(ret))
+		return ret;
+	if (eth_store_saddr(ctx, source.addr, 0) < 0 || eth_store_daddr(ctx, destination->mac, 0) < 0)
+		return DROP_WRITE_ERROR;
+
+	ctx_snat_done_set(ctx);
+	info.tunnel_endpoint.ip4.be32 = peer;
+	info.flag_has_tunnel_ep = true;
+	return __encap_and_redirect_with_nodeid(ctx, &info, SECLABEL_IPV4,
+					      world_ipv4_id(), world_ipv4_id(), trace,
+					      bpf_htons(ETH_P_IP));
+}
+#endif /* ENABLE_VTEP_RETURN_SERVICE_AFFINITY && (IS_BPF_OVERLAY || IS_BPF_LXC) */

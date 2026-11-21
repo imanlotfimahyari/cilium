@@ -49,6 +49,8 @@ func describeCapacity(entry *CapacityMap) {
 		entry.Stage = "syn_admission"
 	case "cilium_vtep_req4":
 		entry.Stage = "request_binding"
+	case ServiceForwardMap, ServiceReverseMap:
+		entry.Stage = "service_nat"
 	case CookieLedgerMap, CookieACKMap, CookieChildMap, CookiePacketMap:
 		entry.Stage = "cookie_handoff"
 	case TimewaitOwnerMap, TimewaitPacketMap, TimewaitProofMap:

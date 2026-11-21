@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+/* This file was not reviewed by a human before submission */
 
 #pragma once
 
@@ -31,6 +32,7 @@
 #include "fib.h"
 #include "srv6.h"
 #include "vtep.h"
+#include "vtep_return_service.h"
 
 DECLARE_CONFIG(bool, enable_no_service_endpoints_routable,
 	       "Enable routes when service has 0 endpoints")
@@ -2782,6 +2784,65 @@ drop_err:
 }
 #endif /* !SKIP_NODEPORT_PROGS */
 
+#if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && defined(IS_BPF_OVERLAY)
+static __always_inline int
+nodeport_vtep_service4(struct __ctx_buff *ctx, const struct vtep_service_request4 *request,
+		       int l4_off, bool backend_local)
+{
+	const struct remote_endpoint_info *info = NULL;
+	__be32 backend_node = 0;
+	int ifindex = 0, ret;
+
+	if (backend_local) {
+		const struct endpoint_info *ep = __lookup_ip4_endpoint(request->backend);
+
+		if (!ep || (ep->flags & ENDPOINT_MASK_HOST_DELIVERY))
+			return DROP_INVALID;
+	} else {
+		info = lookup_ip4_remote_endpoint(request->backend, 0);
+		if (!info || !info->flag_has_tunnel_ep || info->flag_ipv6_tunnel_ep ||
+		    info->flag_skip_tunnel || !info->tunnel_endpoint.ip4.be32 ||
+		    identity_is_reserved(info->sec_identity))
+			return DROP_NO_TUNNEL_ENDPOINT;
+		backend_node = info->tunnel_endpoint.ip4.be32;
+	}
+
+	ret = vtep_service_snat_request4(ctx, request, l4_off, backend_node);
+	if (IS_ERR(ret))
+		return ret;
+	if (backend_local) {
+		ctx_store_meta(ctx, CB_3, VTEP_SERVICE_LOCAL_DELIVERY);
+		ctx_set_xfer(ctx, XFER_PKT_NO_SVC);
+		return CTX_ACT_OK;
+	}
+
+	struct vtep_service_relay_opt opt = vtep_service_relay_opt4();
+	struct ipv4_ct_tuple tuple = {
+		.saddr = CONFIG(router_ipv4).be32,
+		.daddr = request->backend,
+		.nexthdr = IPPROTO_TCP,
+		.sport = request->backend_port,
+		.dport = request->client_port,
+	};
+	struct iphdr *ip4;
+	void *data, *data_end;
+
+	if (!revalidate_data(ctx, &data, &data_end, &ip4))
+		return DROP_INVALID;
+	ret = ipv4_l3(ctx, ETH_HLEN, NULL, NULL, ip4);
+	if (ret != CTX_ACT_OK)
+		return ret;
+
+	edt_set_aggregate(ctx, 0);
+	ret = nodeport_add_tunnel_encap_opt(ctx, 0, tunnel_gen_src_port_v4(&tuple), info,
+					    WORLD_ID, &opt, sizeof(opt), TRACE_REASON_UNKNOWN,
+					    TRACE_PAYLOAD_LEN, &ifindex, bpf_htons(ETH_P_IP));
+	if (ret != CTX_ACT_REDIRECT)
+		return ret < 0 ? ret : DROP_NO_TUNNEL_ENDPOINT;
+	return ifindex ? ctx_redirect(ctx, ifindex, 0) : DROP_NO_TUNNEL_ENDPOINT;
+}
+#endif
+
 static __always_inline int nodeport_svc_lb4(struct __ctx_buff *ctx,
 					    struct ipv4_ct_tuple *tuple,
 					    const struct lb4_service *svc,
@@ -2809,6 +2870,27 @@ static __always_inline int nodeport_svc_lb4(struct __ctx_buff *ctx,
 	 */
 	if (lb4_key_is_wildcard(key))
 		return DROP_NO_SERVICE;
+
+#if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && defined(IS_BPF_OVERLAY)
+	struct vtep_service_request4 vtep_request = {};
+
+	if (vtep_service_enabled4()) {
+		vtep_request.peer = vtep_service_external_peer4(ctx, src_sec_identity);
+		if (vtep_request.peer) {
+			if (tuple->nexthdr != IPPROTO_TCP || ip4->ihl != 5 ||
+			    ipfrag_is_fragment(fraginfo) || !lb4_svc_is_loadbalancer(svc) ||
+			    lb4_svc_is_etp_local(svc) || __lb4_svc_is_l7_loadbalancer(svc) ||
+			    lb4_svc_is_l7_punt_proxy(svc) || lb4_to_lb6_service(svc) ||
+			    !tuple->sport || !tuple->dport)
+				return DROP_NO_SERVICE;
+
+			vtep_request.client = tuple->saddr;
+			vtep_request.client_port = tuple->dport;
+			vtep_request.vip = tuple->daddr;
+			vtep_request.vip_port = tuple->sport;
+		}
+	}
+#endif
 
 	if (!lb4_src_range_ok(svc, ip4->saddr))
 		return DROP_NOT_IN_SRC_RANGE;
@@ -2890,6 +2972,16 @@ static __always_inline int nodeport_svc_lb4(struct __ctx_buff *ctx,
 		if (!nodeport_skip_xlate4(svc, backend_local))
 			ret = lb4_dnat_request(ctx, backend, l3_off, fraginfo,
 					       l4_off, tuple, false);
+
+#if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && defined(IS_BPF_OVERLAY)
+		if (vtep_request.peer) {
+			if (IS_ERR(ret) || cluster_id)
+				return IS_ERR(ret) ? ret : DROP_INVALID_CLUSTER_ID;
+			vtep_request.backend = tuple->daddr;
+			vtep_request.backend_port = tuple->sport;
+			return nodeport_vtep_service4(ctx, &vtep_request, l4_off, backend_local);
+		}
+#endif
 	}
 
 	if (IS_ERR(ret))

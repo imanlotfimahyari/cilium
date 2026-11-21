@@ -232,6 +232,16 @@ func newHandoffListenerFixtureWithTunnel(t *testing.T, object string, mapped, ge
 			}
 		}
 	}
+	if spec.Maps["cilium_vtep_svc_rev4"] != nil {
+		for name, value := range map[string]any{
+			"enable_nodeport": true,
+			"router_ipv4":     netip.MustParseAddr("198.51.100.1").As4(),
+		} {
+			if err := spec.Variables["__config_"+name].Set(value); err != nil {
+				t.Fatalf("configure %s: %v", name, err)
+			}
+		}
+	}
 	for name, p := range spec.Programs {
 		if name == "handoff_socket" {
 			p.Type, p.AttachType = ebpf.SockOps, ebpf.AttachCGroupSockOps

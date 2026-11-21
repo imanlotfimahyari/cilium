@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission
 
 package returnaffinity
 
@@ -21,6 +22,8 @@ const (
 	SocketRequestMap  = "cilium_vtep_req4"
 	SocketOwnerMap    = "cilium_vtep_sock4"
 	SocketPeerMap     = "cilium_vtep_peers4"
+	ServiceForwardMap = "cilium_vtep_svc_fwd4"
+	ServiceReverseMap = "cilium_vtep_svc_rev4"
 	TimewaitOwnerMap  = "vtep_tw_owners"
 	TimewaitLifeMap   = "vtep_tw_stats"
 	TimewaitScopeMap  = "tw_reply_scope"
@@ -43,7 +46,7 @@ type socketSchema struct {
 	Magic    uint64
 }
 
-var currentSocketSchema = socketSchema{Version: 3, Magic: 0x56544550534f434b}
+var currentSocketSchema = socketSchema{Version: 4, Magic: 0x56544550534f434b}
 
 // SocketBundle owns descriptors, not socket lifetimes. Closing it preserves all
 // pins and actual kernel map identities. The caller must serialize controllers
@@ -63,6 +66,8 @@ func socketMapSpecs(capacity uint32) []*ebpf.MapSpec {
 		{Name: SocketRequestMap, Type: ebpf.Hash, KeySize: 16, ValueSize: 56, MaxEntries: capacity},
 		{Name: SocketOwnerMap, Type: ebpf.SkStorage, KeySize: 4, ValueSize: 32, Flags: unix.BPF_F_NO_PREALLOC},
 		{Name: SocketPeerMap, Type: ebpf.Hash, KeySize: 4, ValueSize: 8, MaxEntries: 64},
+		{Name: ServiceForwardMap, Type: ebpf.Hash, KeySize: 24, ValueSize: 8, MaxEntries: 4096},
+		{Name: ServiceReverseMap, Type: ebpf.Hash, KeySize: 12, ValueSize: 28, MaxEntries: 4096},
 		{Name: TimewaitOwnerMap, Type: ebpf.Hash, KeySize: 8, ValueSize: 48, MaxEntries: capacity},
 		{Name: TimewaitLifeMap, Type: ebpf.Array, KeySize: 4, ValueSize: 24, MaxEntries: 1},
 		{Name: TimewaitScopeMap, Type: ebpf.PerCPUArray, KeySize: 4, ValueSize: 72, MaxEntries: 1},

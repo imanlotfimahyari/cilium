@@ -111,6 +111,9 @@ func (h *HeaderfileWriter) writeNodeConfig(w io.Writer, cfg *config.Config, with
 
 	extraMacrosMap := make(dpdef.Map)
 	cDefinesMap := make(dpdef.Map)
+	if option.Config.EnableExperimentalVTEPReturnAffinity {
+		cDefinesMap["ENABLE_VTEP_RETURN_SERVICE_AFFINITY"] = "1"
+	}
 
 	fw := bufio.NewWriter(w)
 

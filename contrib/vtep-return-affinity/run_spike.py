@@ -61,6 +61,8 @@ def main():
         "bpf_vtep_return.o": "bpf/bpf_vtep_return.c",
         "socket_handoff.o": "contrib/vtep-return-affinity/live/testdata/socket_handoff.c",
         "socket_core.o": "contrib/vtep-return-affinity/live/testdata/socket_core.c",
+        "socket_service_core.o": "contrib/vtep-return-affinity/live/testdata/socket_service_core.c",
+        "service_overlay.o": "contrib/vtep-return-affinity/live/testdata/service_overlay.c",
         "socket_timewait_core.o": "contrib/vtep-return-affinity/live/testdata/socket_timewait_core.c",
         "socket_identity.o": "contrib/vtep-return-affinity/live/testdata/socket_identity.c",
         "syncookie_child.o": "contrib/vtep-return-affinity/live/testdata/syncookie_child.c",
@@ -79,11 +81,13 @@ def main():
         print("PASS strict compilation: "+name, flush=True)
     with tempfile.TemporaryDirectory(prefix="vtep-disabled-") as tmp:
         directory = Path(tmp)
-        source = directory/"bpf_lxc.c"
-        source.write_bytes(subprocess.check_output(["git", "show", BASELINE+":bpf/bpf_lxc.c"], cwd=ROOT))
+        roots = []
+        for path in ("bpf/bpf_lxc.c", "bpf/bpf_overlay.c", "bpf/lib/nodeport.h"):
+            source = directory/Path(path).name
+            source.write_bytes(subprocess.check_output(["git", "show", BASELINE+":"+path], cwd=ROOT))
+            roots.append({"type": "file", "name": str(ROOT/path), "external-contents": str(source)})
         overlay = directory/"baseline.json"
-        overlay.write_text(json.dumps({"version": 0, "roots": [{"type": "file",
-            "name": str(ROOT/"bpf/bpf_lxc.c"), "external-contents": str(source)}]}))
+        overlay.write_text(json.dumps({"version": 0, "roots": roots}))
         for test in ["overlay", "tc_lxc_policy_drop"]:
             objects = []
             for name, extra in [("baseline", ["-ivfsoverlay", str(overlay)]), ("current", [])]:

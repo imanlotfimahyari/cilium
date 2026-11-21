@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+/* This file was not reviewed by a human before submission */
 
 #pragma once
 
@@ -20,6 +21,7 @@
 #include <linux/tcp.h>
 #include "endian.h"
 #include "socket.h"
+#include "vtep_return_peer.h"
 
 #ifndef VTEP_SOCKET_MAX_TICKETS
 #define VTEP_SOCKET_MAX_TICKETS 4096
@@ -82,22 +84,6 @@ struct vtep_socket_owner {
 	__be32 peer;
 	__u32 origin;
 };
-
-struct vtep_socket_peer {
-	__u8 mac[6];
-	__u8 reserved[2];
-};
-
-/* Exact configured outer endpoint -> inner destination MAC. A client-prefix
- * lookup cannot disambiguate external peers which share a client prefix.
- */
-struct {
-	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 64);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);
-	__type(key, __be32);
-	__type(value, struct vtep_socket_peer);
-} cilium_vtep_peers4 __section_maps_btf;
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);

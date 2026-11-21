@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission
 
 package loader
 
@@ -246,12 +247,16 @@ func reloadEndpoint(ctx context.Context, logger *slog.Logger, reg *registry.MapR
 		if err := affinity.Prepare(r); err != nil {
 			return err
 		}
-		replacements, err = affinity.MapReplacements(spec)
-		if err != nil {
-			return err
-		}
 	} else if affinity != nil {
 		if err := affinity.ValidateLegacyNamespace(ep.GetEndpointNetNsCookie()); err != nil {
+			return err
+		}
+	}
+
+	if affinity != nil && affinity.Enabled() {
+		var err error
+		replacements, err = affinity.MapReplacements(spec)
+		if err != nil {
 			return err
 		}
 	}

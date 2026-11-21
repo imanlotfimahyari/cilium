@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 /* Copyright Authors of Cilium */
+/* This file was not reviewed by a human before submission */
 
 #include <bpf/ctx/skb.h>
 #include <bpf/api.h>
@@ -247,6 +248,49 @@ int tail_handle_inter_cluster_revsnat(struct __ctx_buff *ctx)
 }
 #endif
 
+#ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
+static __always_inline int
+overlay_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 identity)
+{
+	struct ipv4_ct_tuple tuple = {};
+	struct bpf_tunnel_key tunnel = {};
+	const struct vtep_service_binding4 *binding;
+	const struct remote_endpoint_info *info;
+	struct vtep_service_reply4 reply;
+	fraginfo_t fraginfo = ipfrag_encode_ipv4(ip4);
+	struct trace_ctx trace = { .reason = TRACE_REASON_CT_REPLY, .monitor = TRACE_PAYLOAD_LEN };
+	int l4_off = ETH_HLEN + ipv4_hdrlen(ip4);
+	int ret;
+
+	if (ip4->protocol != IPPROTO_TCP || ip4->daddr != CONFIG(router_ipv4).be32)
+		return CTX_ACT_OK;
+	if (ipfrag_is_fragment(fraginfo))
+		return DROP_FRAG_NOSUPPORT;
+	ret = lb4_extract_tuple(ctx, ip4, fraginfo, l4_off, &tuple);
+	if (IS_ERR(ret))
+		return ret;
+	reply = vtep_service_reply_key4(&tuple);
+	if (!vtep_service_port4(reply.router_port))
+		return CTX_ACT_OK;
+	if (ip4->ihl != 5)
+		return DROP_INVALID;
+
+	binding = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
+	if (!binding || !binding->backend_node)
+		return DROP_NAT_NO_MAPPING;
+	if (ctx_get_tunnel_key(ctx, &tunnel, sizeof(tunnel), 0) < 0 ||
+	    bpf_htonl(tunnel.remote_ipv4) != binding->backend_node)
+		return DROP_NO_TUNNEL_ENDPOINT;
+	info = lookup_ip4_remote_endpoint(reply.backend, 0);
+	if (!info || identity_is_reserved(identity) || info->sec_identity != identity ||
+	    !info->flag_has_tunnel_ep || info->flag_ipv6_tunnel_ep ||
+	    info->tunnel_endpoint.ip4.be32 != binding->backend_node)
+		return DROP_INVALID_IDENTITY;
+
+	return vtep_service_reverse4(ctx, &tuple, &reply, l4_off, binding, &trace);
+}
+#endif
+
 static __always_inline int handle_ipv4(struct __ctx_buff *ctx,
 				       __u32 *identity,
 				       __s8 *ext_err __maybe_unused)
@@ -279,6 +323,16 @@ static __always_inline int handle_ipv4(struct __ctx_buff *ctx,
 						  ext_err);
 	}
 #endif /* ENABLE_MULTICAST */
+
+#ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
+	if (vtep_service_enabled4()) {
+		ret = overlay_vtep_service_reply4(ctx, ip4, *identity);
+		if (ret != CTX_ACT_OK)
+			return ret;
+		if (!revalidate_data(ctx, &data, &data_end, &ip4))
+			return DROP_INVALID;
+	}
+#endif
 
 	if (NODEPORT_ENABLED && !ctx_skip_nodeport(ctx)) {
 		bool punt_to_stack = false;

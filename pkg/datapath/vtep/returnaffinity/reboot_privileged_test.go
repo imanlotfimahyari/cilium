@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission
 
 package returnaffinity
 
@@ -113,7 +114,7 @@ func TestPrivilegedRebootRecovery(t *testing.T) {
 	if err := fresh.InitializeRuntime(spec); err != nil {
 		t.Fatal(err)
 	}
-	if err := fresh.Readiness(); err != nil || len(fresh.bundle.maps) != 18 || len(fresh.tracing) != 8 {
+	if err := fresh.Readiness(); err != nil || len(fresh.bundle.maps) != len(socketMapSpecs(SocketCapacity)) || len(fresh.tracing) != 8 {
 		t.Fatalf("fresh graph could not be installed after explicit recovery: %v", err)
 	}
 	fresh.Close()

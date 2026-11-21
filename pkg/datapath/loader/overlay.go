@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission
 
 package loader
 
@@ -14,6 +15,7 @@ import (
 
 	"github.com/cilium/cilium/pkg/bpf"
 	"github.com/cilium/cilium/pkg/datapath/config"
+	"github.com/cilium/cilium/pkg/datapath/vtep/returnaffinity"
 	"github.com/cilium/cilium/pkg/identity"
 	"github.com/cilium/cilium/pkg/maps/registry"
 	"github.com/cilium/cilium/pkg/option"
@@ -60,7 +62,7 @@ func defaultOverlayMapRenames(lnc *config.Config, link netlink.Link) (renames ma
 }
 
 func replaceOverlayDatapath(ctx context.Context, logger *slog.Logger, reg *registry.MapRegistry,
-	collLoader *bpfCollectionLoader, lnc *config.Config, link netlink.Link) error {
+	collLoader *bpfCollectionLoader, lnc *config.Config, link netlink.Link, affinity *returnaffinity.Controller) error {
 	if err := compileOverlay(ctx, logger); err != nil {
 		return fmt.Errorf("compiling overlay program: %w", err)
 	}
@@ -70,6 +72,14 @@ func replaceOverlayDatapath(ctx context.Context, logger *slog.Logger, reg *regis
 		return fmt.Errorf("loading eBPF ELF %s: %w", overlayObj, err)
 	}
 
+	var replacements map[string]*ebpf.Map
+	if affinity != nil && affinity.Enabled() {
+		replacements, err = affinity.MapReplacements(spec)
+		if err != nil {
+			return err
+		}
+	}
+
 	var obj overlayObjects
 	commit, cleanup, err := collLoader.LoadAndAssign(ctx, logger, &obj, spec, &bpf.CollectionOptions{
 
@@ -77,7 +87,8 @@ func replaceOverlayDatapath(ctx context.Context, logger *slog.Logger, reg *regis
 		Constants:   overlayConfiguration(lnc, link),
 		MapRenames:  overlayMapRenames(lnc, link),
 		CollectionOptions: ebpf.CollectionOptions{
-			Maps: ebpf.MapOptions{PinPath: bpf.TCGlobalsPath()},
+			Maps:            ebpf.MapOptions{PinPath: bpf.TCGlobalsPath()},
+			MapReplacements: replacements,
 		},
 		ConfigDumpPath: filepath.Join(bpfStateDeviceDir(link.Attrs().Name), overlayConfig),
 	}, lnc, attachmentContextOverlay(link), bpffsDevicePluginPinsTcDir(bpf.CiliumPath(), link))

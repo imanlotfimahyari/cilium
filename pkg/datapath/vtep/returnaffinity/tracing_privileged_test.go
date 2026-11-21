@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission
 
 package returnaffinity
 
@@ -72,7 +73,7 @@ func TestPrivilegedTracingRestartPreservesCompleteGraph(t *testing.T) {
 		}
 		linkIDs[name] = info.ID
 	}
-	if len(mapIDs) != 18 || len(linkIDs) != 8 {
+	if len(mapIDs) != len(socketMapSpecs(SocketCapacity)) || len(linkIDs) != 8 {
 		t.Fatalf("incomplete runtime: %d maps, %d hooks", len(mapIDs), len(linkIDs))
 	}
 	c.Close()

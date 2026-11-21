@@ -57,6 +57,12 @@ vtep_core_admit4(struct __ctx_buff *ctx, bool from_tunnel, __u32 source_identity
 		peer = bpf_htonl(tunnel.remote_ipv4);
 		if (!peer)
 			return DROP_NO_TUNNEL_ENDPOINT;
+#if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && defined(IS_BPF_LXC)
+		if (vtep_service_enabled4() &&
+		    (ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_LOCAL_DELIVERY ||
+		     ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_REMOTE_DELIVERY))
+			goto admit;
+#endif
 		if (map_lookup_elem(&cilium_vtep_peers4, &peer)) {
 			if (tunnel.tunnel_id != WORLD_ID)
 				return DROP_NO_TUNNEL_KEY;
@@ -80,6 +86,12 @@ vtep_core_admit4(struct __ctx_buff *ctx, bool from_tunnel, __u32 source_identity
 			peer = 0;
 		}
 	}
+#if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && defined(IS_BPF_LXC)
+admit:
+	if (origin == VTEP_SOCKET_NATIVE)
+		peer = 0;
+#endif
+
 	/* ipv4_policy has returned its normal verdict by this point. The caller
 	 * has already performed local delivery's final Ethernet rewrite.
 	 */

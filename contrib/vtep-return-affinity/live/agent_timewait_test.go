@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission
 
 package live
 
@@ -89,7 +90,7 @@ func snapshotAgentAffinity(t *testing.T, root string) agentAffinityGraph {
 		}
 		s.Links[e.Name()] = info.ID
 	}
-	if len(s.Maps) != 18 || len(s.Links) != 8 {
+	if len(s.Maps) != 20 || len(s.Links) != 8 {
 		t.Fatalf("incomplete agent runtime: %d maps/%d links", len(s.Maps), len(s.Links))
 	}
 	for _, subdir := range []string{"queues", "cookie_ingress"} {
