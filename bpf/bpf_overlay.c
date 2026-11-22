@@ -254,7 +254,7 @@ overlay_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 ide
 {
 	struct ipv4_ct_tuple tuple = {};
 	struct bpf_tunnel_key tunnel = {};
-	const struct vtep_service_binding4 *binding;
+	struct vtep_service_binding4 *binding;
 	const struct remote_endpoint_info *info;
 	struct vtep_service_reply4 reply;
 	fraginfo_t fraginfo = ipfrag_encode_ipv4(ip4);
@@ -287,7 +287,8 @@ overlay_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 ide
 	    info->tunnel_endpoint.ip4.be32 != binding->backend_node)
 		return DROP_INVALID_IDENTITY;
 
-	return vtep_service_reverse4(ctx, &tuple, &reply, l4_off, binding, &trace);
+	return vtep_service_reverse4(ctx, &tuple, &reply, l4_off,
+				     bpf_ntohs(ip4->tot_len) - ipv4_hdrlen(ip4), binding, &trace);
 }
 #endif
 
@@ -545,6 +546,15 @@ resolve_srcid_from_tunnel(struct __ctx_buff *ctx, __be16 proto,
 	if (*src_sec_identity == HOST_ID)
 		return DROP_INVALID_IDENTITY;
 
+#ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
+	if (vtep_service_enabled4() && *src_sec_identity != WORLD_ID) {
+		__be32 peer = bpf_htonl(key.remote_ipv4);
+
+		if (map_lookup_elem(&cilium_vtep_svc_ids, src_sec_identity) ||
+		    map_lookup_elem(&cilium_vtep_peers4, &peer))
+			return DROP_INVALID_IDENTITY;
+	}
+#endif
 	ctx_store_meta(ctx, CB_SRC_LABEL, *src_sec_identity);
 	return CTX_ACT_OK;
 }

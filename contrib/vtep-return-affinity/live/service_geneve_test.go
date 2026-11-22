@@ -5,6 +5,7 @@
 package live
 
 import (
+	"encoding/binary"
 	"errors"
 	"io"
 	"log/slog"
@@ -16,6 +17,7 @@ import (
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/vishvananda/netlink"
+	"golang.org/x/sys/unix"
 
 	"github.com/cilium/cilium/pkg/bpf"
 	lbmaps "github.com/cilium/cilium/pkg/loadbalancer/maps"
@@ -31,7 +33,7 @@ func TestPrivilegedGeneveLocalService(t *testing.T) {
 	vip := netip.MustParseAddr("203.0.113.200")
 	putService(t, overlay, vip, 8443, [4]byte(f.pod.ip.To4()))
 	registerServicePod(t, f, overlay)
-	checkServicePeers(t, f, f, router, vip)
+	checkServicePeers(t, f, f, overlay, overlay, router, vip)
 }
 
 func TestPrivilegedGeneveRemoteService(t *testing.T) {
@@ -56,7 +58,7 @@ func TestPrivilegedGeneveRemoteService(t *testing.T) {
 	putServiceIPCache(t, backend.collection, router, entryPeer, 6) // remote-node
 	vip := netip.MustParseAddr("203.0.113.200")
 	putService(t, ingressOverlay, vip, 8443, backendIP.As4())
-	checkServicePeers(t, entry, backend, router, vip)
+	checkServicePeers(t, entry, backend, ingressOverlay, backendOverlay, router, vip)
 }
 
 func putServiceIPCache(t *testing.T, collection *ebpf.Collection, inner, outer netip.Addr, identity uint32) {
@@ -83,7 +85,9 @@ func registerServicePod(t *testing.T, f *handoffFixture, overlay *ebpf.Collectio
 	}
 }
 
-func checkServicePeers(t *testing.T, entry, backend *handoffFixture, router, vip netip.Addr) {
+func checkServicePeers(t *testing.T, entry, backend *handoffFixture,
+	entryOverlay, backendOverlay *ebpf.Collection, router, vip netip.Addr,
+) {
 	t.Helper()
 	for i, ns := range entry.peerNS {
 		if err := ns.Do(func() error {
@@ -99,20 +103,33 @@ func checkServicePeers(t *testing.T, entry, backend *handoffFixture, router, vip
 		}
 	}
 
-	// Both peers use exactly the same client tuple for the same VIP. Their
-	// translated source ports and returned application data must stay separate.
-	// Require the external world identity even when the request was relayed
-	// from a node whose router address has the remote-node identity.
+	// Both peers use the same client tuple for the same VIP. Each flow must
+	// receive its own policy identity and translated source port.
 	policy := backend.collection.Maps["cilium_policy"]
-	world := struct {
+	type policyKey struct {
 		Prefix, Identity    uint32
 		Direction, Protocol uint8
 		Port                uint16
-	}{Prefix: 40, Identity: 2, Direction: 0}
-	if err := policy.Update(world, [12]byte{}, ebpf.UpdateAny); err != nil {
-		t.Fatal(err)
+	}
+	servicePolicy := [2]policyKey{{Prefix: 40, Identity: 128}, {Prefix: 40, Identity: 129}}
+	for i, key := range servicePolicy {
+		for _, collection := range []*ebpf.Collection{entryOverlay, backendOverlay} {
+			if err := collection.Maps["cilium_vtep_svc_ids"].Update(key.Identity, uint8(1), ebpf.UpdateAny); err != nil {
+				t.Fatal(err)
+			}
+			var value [8]byte
+			copy(value[:], entry.peerVTEP[i].Attrs().HardwareAddr)
+			binary.NativeEndian.PutUint16(value[6:], uint16(key.Identity))
+			if err := collection.Maps["cilium_vtep_peers4"].Update(wireIP(entry.under[i].ip), value, ebpf.UpdateAny); err != nil {
+				t.Fatal(err)
+			}
+		}
+		if err := policy.Update(key, [12]byte{}, ebpf.UpdateAny); err != nil {
+			t.Fatal(err)
+		}
 	}
 	var ports [2]int
+	var clients, servers [2]*net.TCPConn
 	for i, ns := range entry.peerNS {
 		var client *net.TCPConn
 		if err := ns.Do(func() error {
@@ -141,6 +158,7 @@ func checkServicePeers(t *testing.T, entry, backend *handoffFixture, router, vip
 		if owner := backend.owner(t, server); owner.Origin != 1 || owner.Peer != 0 {
 			t.Fatalf("wrong backend socket owner: %+v", owner)
 		}
+		clients[i], servers[i] = client, server
 		ports[i] = from.Port
 		transferHandoff(t, client, server, []string{"service-peer-A", "service-peer-B"}[i])
 	}
@@ -149,7 +167,20 @@ func checkServicePeers(t *testing.T, entry, backend *handoffFixture, router, vip
 	}
 	backend.noPending(t)
 
-	if err := policy.Delete(world); err != nil {
+	// Close peer A cleanly while leaving the overlapping peer B flow open.
+	for _, direction := range [][2]*net.TCPConn{{clients[0], servers[0]}, {servers[0], clients[0]}} {
+		if err := direction[0].CloseWrite(); err != nil {
+			t.Fatal(err)
+		}
+		if err := direction[1].SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := direction[1].Read(make([]byte, 1)); err != io.EOF {
+			t.Fatalf("expected EOF after half-close: %v", err)
+		}
+	}
+
+	if err := policy.Delete(servicePolicy[0]); err != nil {
 		t.Fatal(err)
 	}
 	if err := entry.peerNS[0].Do(func() error {
@@ -169,6 +200,140 @@ func checkServicePeers(t *testing.T, entry, backend *handoffFixture, router, vip
 		t.Fatal(err)
 	}
 	backend.noPending(t)
+	if _, err := io.WriteString(clients[1], "still permitted"); err != nil {
+		t.Fatal(err)
+	}
+	if err := servers[1].SetReadDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	got := make([]byte, len("still permitted"))
+	if _, err := io.ReadFull(servers[1], got); err != nil || string(got) != "still permitted" {
+		t.Fatalf("peer B lost policy access when peer A was denied: %v", err)
+	}
+	testServiceCollection(t, entryOverlay)
+	transferHandoff(t, clients[1], servers[1], "active binding after collection")
+
+	if err := policy.Update(servicePolicy[0], [12]byte{}, ebpf.UpdateAny); err != nil {
+		t.Fatal(err)
+	}
+	var retry net.Conn
+	if err := entry.peerNS[0].Do(func() error {
+		dialer := net.Dialer{Timeout: 3 * time.Second,
+			LocalAddr: &net.TCPAddr{IP: net.ParseIP("203.0.113.9"), Port: 46201}}
+		var err error
+		retry, err = dialer.Dial("tcp4", net.JoinHostPort(vip.String(), "8443"))
+		return err
+	}); err != nil {
+		t.Fatalf("reclaimed request could not establish a new binding: %v", err)
+	}
+	defer retry.Close()
+	if err := backend.listener.SetDeadline(time.Now().Add(3 * time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	accepted, err := backend.listener.AcceptTCP()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer accepted.Close()
+	transferHandoff(t, retry.(*net.TCPConn), accepted, "new lifetime after reclamation")
+}
+
+type serviceReplyKey struct {
+	Backend, Router         [4]byte
+	BackendPort, RouterPort [2]byte
+}
+
+type serviceBinding struct {
+	Request                          [24]byte
+	BackendNode, ClientISN           [4]byte
+	Lifecycle, ClientFIN, BackendFIN uint64
+}
+
+func testServiceCollection(t *testing.T, overlay *ebpf.Collection) {
+	t.Helper()
+	forward := overlay.Maps["cilium_vtep_svc_fwd4"]
+	reverse := overlay.Maps["cilium_vtep_svc_rev4"]
+	spec, err := ebpf.LoadCollectionSpec(tcpModeObject(t, "VTEP_RETURN_RUNTIME_OBJECT"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for key := range spec.Programs {
+		if key != "cil_vtep_collect" {
+			delete(spec.Programs, key)
+		}
+	}
+	for _, m := range spec.Maps {
+		m.Pinning = ebpf.PinNone
+	}
+	collector, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{
+		MapReplacements: map[string]*ebpf.Map{"cilium_vtep_svc_fwd4": forward, "cilium_vtep_svc_rev4": reverse},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer collector.Close()
+	collect := func() {
+		t.Helper()
+		if ret, _, err := collector.Programs["cil_vtep_collect"].Test(make([]byte, 64)); err != nil || ret != 0 {
+			t.Fatalf("Service collector returned %d: %v", ret, err)
+		}
+	}
+
+	// Collection must leave both quiet-period reservations and the active
+	// connection alone. Advance only the two observed deadlines to exercise
+	// expiry without waiting for the production quiet interval in the VM.
+	collect()
+	var clock unix.Timespec
+	if err := unix.ClockGettime(unix.CLOCK_MONOTONIC, &clock); err != nil {
+		t.Fatal(err)
+	}
+	const opening, finAcked = uint64(1 << 63), uint64(1 << 33)
+	now := uint64(clock.Nano())
+	var (
+		key     serviceReplyKey
+		binding serviceBinding
+		expired = make(map[serviceReplyKey]serviceBinding)
+		active  int
+	)
+	iter := reverse.Iterate()
+	for iter.Next(&key, &binding) {
+		state := binding.Lifecycle
+		if state == 0 {
+			active++
+			continue
+		}
+		if deadline := state &^ opening; deadline < now+uint64(110*time.Second) ||
+			deadline > now+uint64(121*time.Second) {
+			t.Fatalf("binding has unexpected quiet deadline: %d", deadline)
+		}
+		if state&opening == 0 && (binding.ClientFIN&finAcked == 0 || binding.BackendFIN&finAcked == 0) {
+			t.Fatal("closing binding was missing an acknowledged FIN")
+		}
+		binding.Lifecycle = state&opening | (now - 1)
+		expired[key] = binding
+	}
+	if err := iter.Err(); err != nil {
+		t.Fatal(err)
+	}
+	if len(expired) != 2 || active != 1 {
+		t.Fatalf("expected two quiet bindings and one active binding, got %d and %d", len(expired), active)
+	}
+	for key, binding := range expired {
+		if err := reverse.Update(key, binding, ebpf.UpdateExist); err != nil {
+			t.Fatal(err)
+		}
+	}
+	collect()
+	collect()
+	for key, binding := range expired {
+		var value [8]byte
+		if err := reverse.Lookup(key, &serviceBinding{}); !errors.Is(err, ebpf.ErrKeyNotExist) {
+			t.Fatalf("reverse reservation survived collection: %v", err)
+		}
+		if err := forward.Lookup(binding.Request, &value); !errors.Is(err, ebpf.ErrKeyNotExist) {
+			t.Fatalf("forward reservation survived collection: %v", err)
+		}
+	}
 }
 
 func attachServiceOverlay(t *testing.T, f *handoffFixture, router netip.Addr) *ebpf.Collection {

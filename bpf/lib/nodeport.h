@@ -2787,9 +2787,10 @@ drop_err:
 #if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && defined(IS_BPF_OVERLAY)
 static __always_inline int
 nodeport_vtep_service4(struct __ctx_buff *ctx, const struct vtep_service_request4 *request,
-		       int l4_off, bool backend_local)
+		       int l4_off, int tcp_len, bool backend_local)
 {
 	const struct remote_endpoint_info *info = NULL;
+	const struct vtep_socket_peer *external;
 	__be32 backend_node = 0;
 	int ifindex = 0, ret;
 
@@ -2807,7 +2808,11 @@ nodeport_vtep_service4(struct __ctx_buff *ctx, const struct vtep_service_request
 		backend_node = info->tunnel_endpoint.ip4.be32;
 	}
 
-	ret = vtep_service_snat_request4(ctx, request, l4_off, backend_node);
+	external = map_lookup_elem(&cilium_vtep_peers4, &request->peer);
+	if (!external)
+		return DROP_NO_TUNNEL_ENDPOINT;
+
+	ret = vtep_service_snat_request4(ctx, request, l4_off, tcp_len, backend_node);
 	if (IS_ERR(ret))
 		return ret;
 	if (backend_local) {
@@ -2816,7 +2821,8 @@ nodeport_vtep_service4(struct __ctx_buff *ctx, const struct vtep_service_request
 		return CTX_ACT_OK;
 	}
 
-	struct vtep_service_relay_opt opt = vtep_service_relay_opt4();
+	struct vtep_service_relay_opt opt =
+		vtep_service_relay_opt4(request->peer, vtep_service_peer_identity4(external));
 	struct ipv4_ct_tuple tuple = {
 		.saddr = CONFIG(router_ipv4).be32,
 		.daddr = request->backend,
@@ -2873,6 +2879,7 @@ static __always_inline int nodeport_svc_lb4(struct __ctx_buff *ctx,
 
 #if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && defined(IS_BPF_OVERLAY)
 	struct vtep_service_request4 vtep_request = {};
+	int vtep_tcp_len = 0;
 
 	if (vtep_service_enabled4()) {
 		vtep_request.peer = vtep_service_external_peer4(ctx, src_sec_identity);
@@ -2884,6 +2891,7 @@ static __always_inline int nodeport_svc_lb4(struct __ctx_buff *ctx,
 			    !tuple->sport || !tuple->dport)
 				return DROP_NO_SERVICE;
 
+			vtep_tcp_len = bpf_ntohs(ip4->tot_len) - (int)sizeof(*ip4);
 			vtep_request.client = tuple->saddr;
 			vtep_request.client_port = tuple->dport;
 			vtep_request.vip = tuple->daddr;
@@ -2979,7 +2987,7 @@ static __always_inline int nodeport_svc_lb4(struct __ctx_buff *ctx,
 				return IS_ERR(ret) ? ret : DROP_INVALID_CLUSTER_ID;
 			vtep_request.backend = tuple->daddr;
 			vtep_request.backend_port = tuple->sport;
-			return nodeport_vtep_service4(ctx, &vtep_request, l4_off, backend_local);
+			return nodeport_vtep_service4(ctx, &vtep_request, l4_off, vtep_tcp_len, backend_local);
 		}
 #endif
 	}

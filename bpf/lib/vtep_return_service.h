@@ -7,7 +7,7 @@
 #if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && (defined(IS_BPF_OVERLAY) || defined(IS_BPF_LXC))
 
 #include "vtep_return_peer.h"
-#include "vtep_return_service_maps.h"
+#include "vtep_return_service_state.h"
 
 #define VTEP_SERVICE_PORT_MIN 10000
 #define VTEP_SERVICE_PORT_MAX 19999
@@ -21,6 +21,8 @@ struct vtep_service_relay_opt {
 	__u8 type;
 	__u8 length;
 	__be32 magic;
+	__be32 external_peer;
+	__be32 identity;
 };
 
 static __always_inline bool vtep_service_enabled4(void)
@@ -50,22 +52,31 @@ static __always_inline bool vtep_service_port4(__be16 port)
 	return p >= VTEP_SERVICE_PORT_MIN && p <= VTEP_SERVICE_PORT_MAX;
 }
 
-static __always_inline struct vtep_service_relay_opt vtep_service_relay_opt4(void)
+static __always_inline __u32 vtep_service_peer_identity4(const struct vtep_socket_peer *peer)
+{
+	return peer->service_identity ? peer->service_identity : WORLD_ID;
+}
+
+static __always_inline struct vtep_service_relay_opt
+vtep_service_relay_opt4(__be32 external_peer, __u32 identity)
 {
 	return (struct vtep_service_relay_opt) {
 		.opt_class = bpf_htons(0xffee),
 		.type = 1,
-		.length = 1,
+		.length = 3,
 		.magic = bpf_htonl(VTEP_SERVICE_RELAY_MAGIC),
+		.external_peer = external_peer,
+		.identity = bpf_htonl(identity),
 	};
 }
 
 static __always_inline bool
-vtep_service_relay4(struct __ctx_buff *ctx, __be32 router, __be32 peer)
+vtep_service_relay4(struct __ctx_buff *ctx, __be32 router, __be32 peer, __u32 *identity)
 {
 	const struct remote_endpoint_info *info;
 	struct vtep_service_relay_opt opt = {};
-	struct vtep_service_relay_opt expected = vtep_service_relay_opt4();
+	struct vtep_service_relay_opt expected = vtep_service_relay_opt4(0, 0);
+	const struct vtep_socket_peer *external;
 
 	if (ctx_get_tunnel_opt(ctx, &opt, sizeof(opt)) != sizeof(opt) ||
 	    opt.opt_class != expected.opt_class || opt.type != expected.type ||
@@ -73,18 +84,26 @@ vtep_service_relay4(struct __ctx_buff *ctx, __be32 router, __be32 peer)
 		return false;
 
 	info = lookup_ip4_remote_endpoint(router, 0);
-	return info && identity_is_remote_node(info->sec_identity) &&
-	       info->flag_has_tunnel_ep && !info->flag_ipv6_tunnel_ep &&
-	       info->tunnel_endpoint.ip4.be32 == peer;
+	if (!info || !identity_is_remote_node(info->sec_identity) ||
+	    !info->flag_has_tunnel_ep || info->flag_ipv6_tunnel_ep ||
+	    info->tunnel_endpoint.ip4.be32 != peer)
+		return false;
+
+	external = map_lookup_elem(&cilium_vtep_peers4, &opt.external_peer);
+	if (!external || bpf_ntohl(opt.identity) != vtep_service_peer_identity4(external))
+		return false;
+	*identity = bpf_ntohl(opt.identity);
+	return true;
 }
 
 #ifdef IS_BPF_LXC
 static __always_inline int
 vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
-		      __u32 identity, bool from_tunnel)
+		      __u32 *identity, bool from_tunnel)
 {
 	const struct remote_endpoint_info *info;
-	const struct vtep_service_binding4 *binding;
+	struct vtep_service_binding4 *binding;
+	const struct vtep_socket_peer *external;
 	struct bpf_tunnel_key tunnel = {};
 	struct vtep_service_reply4 reply = {};
 	struct tcphdr tcp;
@@ -104,7 +123,7 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 	if (!vtep_service_port4(tcp.source))
 		return CTX_ACT_OK;
 
-	if (!from_tunnel || identity != WORLD_ID || ip4->ihl != 5 ||
+	if (!from_tunnel || *identity != WORLD_ID || ip4->ihl != 5 ||
 	    ipfrag_is_fragment(ipfrag_encode_ipv4(ip4)) ||
 	    ctx_get_tunnel_key(ctx, &tunnel, sizeof(tunnel), 0) < 0 ||
 	    tunnel.tunnel_id != WORLD_ID)
@@ -115,22 +134,24 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 
 	if (!local) {
 		if (map_lookup_elem(&cilium_vtep_peers4, &peer) ||
-		    !vtep_service_relay4(ctx, ip4->saddr, peer))
+		    !vtep_service_relay4(ctx, ip4->saddr, peer, identity))
 			return DROP_INVALID_IDENTITY;
 		ctx_store_meta(ctx, CB_3, VTEP_SERVICE_REMOTE_DELIVERY);
 		return CTX_ACT_OK;
 	}
 
-	if (ctx_load_meta(ctx, CB_3) != VTEP_SERVICE_LOCAL_DELIVERY ||
-	    !map_lookup_elem(&cilium_vtep_peers4, &peer))
+	external = map_lookup_elem(&cilium_vtep_peers4, &peer);
+	if (ctx_load_meta(ctx, CB_3) != VTEP_SERVICE_LOCAL_DELIVERY || !external)
 		return DROP_INVALID_IDENTITY;
 	reply.backend = ip4->daddr;
 	reply.router = ip4->saddr;
 	reply.backend_port = tcp.dest;
 	reply.router_port = tcp.source;
 	binding = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
-	if (!binding || binding->backend_node || binding->request.peer != peer)
+	if (!binding || binding->backend_node || binding->request.peer != peer ||
+	    vtep_service_state4(binding) == VTEP_SERVICE_COLLECTING)
 		return DROP_NAT_NO_MAPPING;
+	*identity = vtep_service_peer_identity4(external);
 	return CTX_ACT_OK;
 }
 #endif /* IS_BPF_LXC */
@@ -138,10 +159,10 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 #ifdef IS_BPF_OVERLAY
 static __always_inline __be16
 vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router,
-		      __be32 backend_node, bool syn)
+		      __be32 backend_node, const struct tcphdr *tcp, int tcp_len)
 {
 	const struct vtep_service_snat4 *found;
-	const struct vtep_service_binding4 *reverse;
+	struct vtep_service_binding4 *reverse;
 	struct vtep_service_reply4 reply = {
 		.backend = request->backend,
 		.router = router,
@@ -149,10 +170,12 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 	};
 
 	found = map_lookup_elem(&cilium_vtep_svc_fwd4, request);
-	if (!found && syn) {
+	if (!found && tcp->syn && !tcp->ack && !tcp->fin && !tcp->rst) {
 		struct vtep_service_binding4 binding = {
 			.request = *request,
 			.backend_node = backend_node,
+			.client_isn = tcp->seq,
+			.lifecycle = VTEP_SERVICE_OPENING | vtep_service_deadline4(),
 		};
 		struct vtep_service_snat4 snat = { .backend_node = backend_node };
 
@@ -183,22 +206,25 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 	    reverse->request.client_port != request->client_port || reverse->request.vip != request->vip ||
 	    reverse->request.vip_port != request->vip_port)
 		return 0;
+	if (!vtep_service_track4(reverse, tcp, tcp_len, false))
+		return 0;
 	return reply.router_port;
 }
 
 static __always_inline int
 vtep_service_snat_request4(struct __ctx_buff *ctx, const struct vtep_service_request4 *request,
-			    int l4_off, __be32 backend_node)
+			    int l4_off, int tcp_len, __be32 backend_node)
 {
 	__be32 router = CONFIG(router_ipv4).be32;
 	struct tcphdr tcp;
 	__be16 port;
 	int ret;
 
-	if (!router || ctx_load_bytes(ctx, l4_off, &tcp, sizeof(tcp)) < 0)
+	if (!router || ctx_load_bytes(ctx, l4_off, &tcp, sizeof(tcp)) < 0 ||
+	    tcp.doff * 4 < sizeof(tcp) || tcp.doff * 4 > tcp_len ||
+	    (tcp.syn && tcp.doff * 4 != tcp_len))
 		return DROP_INVALID;
-	port = vtep_service_reserve4(request, router, backend_node,
-				     tcp.syn && !tcp.ack && !tcp.fin && !tcp.rst);
+	port = vtep_service_reserve4(request, router, backend_node, &tcp, tcp_len);
 	if (!port)
 		return DROP_NAT_NO_MAPPING;
 
@@ -226,7 +252,7 @@ vtep_service_reply_key4(const struct ipv4_ct_tuple *tuple)
 static __always_inline int
 vtep_service_reverse4(struct __ctx_buff *ctx, struct ipv4_ct_tuple *tuple,
 		      const struct vtep_service_reply4 *reply, int l4_off,
-		      const struct vtep_service_binding4 *binding, struct trace_ctx *trace)
+		      int tcp_len, struct vtep_service_binding4 *binding, struct trace_ctx *trace)
 {
 	struct remote_endpoint_info info = {};
 	struct lb4_reverse_nat frontend = {
@@ -237,6 +263,7 @@ vtep_service_reverse4(struct __ctx_buff *ctx, struct ipv4_ct_tuple *tuple,
 	const struct vtep_service_snat4 *snat;
 	const struct vtep_socket_peer *destination;
 	union macaddr source = CONFIG(interface_mac);
+	struct tcphdr tcp;
 	int ret;
 
 	snat = map_lookup_elem(&cilium_vtep_svc_fwd4, &binding->request);
@@ -245,6 +272,10 @@ vtep_service_reverse4(struct __ctx_buff *ctx, struct ipv4_ct_tuple *tuple,
 	destination = map_lookup_elem(&cilium_vtep_peers4, &peer);
 	if (!destination)
 		return DROP_NO_TUNNEL_ENDPOINT;
+	if (ctx_load_bytes(ctx, l4_off, &tcp, sizeof(tcp)) < 0 ||
+	    !vtep_service_track4(binding, &tcp, tcp_len, true))
+		return DROP_NAT_NO_MAPPING;
+
 	ret = snat_v4_rewrite_headers(ctx, IPPROTO_TCP, ETH_HLEN, true, l4_off,
 				      reply->router, binding->request.client, IPV4_DADDR_OFF,
 				      reply->router_port, binding->request.client_port, TCP_DPORT_OFF, 0);

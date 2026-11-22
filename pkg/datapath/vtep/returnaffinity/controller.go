@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission
 
 package returnaffinity
 
@@ -269,6 +270,12 @@ func (c *Controller) InitializeRuntime(spec *ebpf.CollectionSpec) (err error) {
 		for _, p := range c.peers {
 			var value [8]byte
 			copy(value[:], p.MAC[:])
+			binary.NativeEndian.PutUint16(value[6:], p.ServiceIdentity)
+			if p.ServiceIdentity != 0 {
+				if err := c.bundle.maps[ServiceIdentityMap].Update(uint32(p.ServiceIdentity), uint8(1), ebpf.UpdateAny); err != nil {
+					return err
+				}
+			}
 			if err := c.bundle.maps[SocketPeerMap].Update(binary.NativeEndian.Uint32(p.Address[:]), value, ebpf.UpdateNoExist); err != nil {
 				return err
 			}

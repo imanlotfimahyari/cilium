@@ -41,6 +41,28 @@ SNAT for either backend placement. A remote backend returns traffic through
 that node before the reply goes back to the original peer. The router port
 reservation, capacity bound and upgrade steps are in [SUPPORT.md](SUPPORT.md).
 
+To distinguish tenants at pod ingress policy, assign fixed identities to
+the exact configured external peers. Example Helm values for two peers:
+
+```yaml
+extraConfig:
+  fixed-identity-mapping: "128=vtep-tenant-a,129=vtep-tenant-b"
+  vtep-service-peer-identities: "192.0.2.1=128,192.0.2.2=129"
+```
+
+For selected backend workloads, a `CiliumNetworkPolicy` ingress rule can
+allow tenant A using:
+
+```yaml
+ingress:
+  - fromEndpoints:
+      - matchLabels:
+          reserved:vtep-tenant-a: ""
+```
+
+Keep the mappings consistent on all participating nodes. The backend
+application continues to receive the ingress router IP as its TCP peer.
+
 Use the exact kernel requirements in [SUPPORT.md](SUPPORT.md). The named AL2023
 build has isolated VM evidence; a chart render or that VM run does not establish
 EKS/CNI compatibility.
@@ -56,7 +78,8 @@ remove an enabled legacy `extraConfig` key.
 | --- | --- |
 | `bpf/lib/vtep_return_socket.h` | Policy-approved SYN admission, exact request binding, immutable socket ownership and lifetime-safe cleanup |
 | `bpf/lib/vtep_return_core.h`, `bpf_lxc.c` | Admission after ingress policy and return selection after ordinary egress policy/CT |
-| `bpf/lib/vtep_return_service.h`, `bpf_overlay.c` | Geneve VIP translation, exact node relay checks and reverse translation to the original peer |
+| `bpf/lib/vtep_return_service.h`, `bpf_overlay.c` | Geneve VIP translation, exact node relay checks, tenant policy identity and return to the original peer |
+| `bpf/lib/vtep_return_service_state.h` | TCP opening and close tracking, quiet-period reservations and paired Service binding collection |
 | `bpf/lib/vtep_return_cookie*.h` | Trusted cookie handshake ledger, exact child/packet proofs, replay/collision guard and expiry |
 | `bpf/lib/vtep_return_timewait*.h` | Exact TIME-WAIT incarnation transfer/destruction, queued ACK proof and GC |
 | `bpf/bpf_vtep_return.c` | Sockops, tracing, selected-pod TCX and retirement programs |

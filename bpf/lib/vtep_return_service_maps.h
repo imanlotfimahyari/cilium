@@ -29,6 +29,10 @@ struct vtep_service_reply4 {
 struct vtep_service_binding4 {
 	struct vtep_service_request4 request;
 	__be32 backend_node;
+	__be32 client_isn;
+	__u64 lifecycle;
+	__u64 client_fin;
+	__u64 backend_fin;
 };
 
 struct vtep_service_snat4 {
@@ -52,3 +56,12 @@ struct {
 	__type(key, struct vtep_service_reply4);
 	__type(value, struct vtep_service_binding4);
 } cilium_vtep_svc_rev4 __section_maps_btf;
+
+/* IDs assigned only at Service delivery, never accepted from the tunnel VNI. */
+struct {
+	__uint(type, BPF_MAP_TYPE_HASH);
+	__uint(max_entries, 64);
+	__uint(pinning, LIBBPF_PIN_BY_NAME);
+	__type(key, __u32);
+	__type(value, __u8);
+} cilium_vtep_svc_ids __section_maps_btf;

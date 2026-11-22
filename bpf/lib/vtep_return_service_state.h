@@ -1,0 +1,124 @@
+/* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
+/* Copyright Authors of Cilium */
+/* This file was not reviewed by a human before submission */
+
+#pragma once
+
+#include "vtep_return_service_maps.h"
+
+#define VTEP_SERVICE_OPENING (1ULL << 63)
+#define VTEP_SERVICE_COLLECTING 1
+#define VTEP_SERVICE_FIN_SEEN (1ULL << 32)
+#define VTEP_SERVICE_FIN_ACKED (1ULL << 33)
+/* Keep closed wire tuples reserved beyond the Linux TIME_WAIT interval. */
+#define VTEP_SERVICE_QUIET_NS (120ULL * 1000000000)
+
+static __always_inline __u64 vtep_service_state4(struct vtep_service_binding4 *binding)
+{
+	return __sync_val_compare_and_swap(&binding->lifecycle, 0, 0);
+}
+
+static __always_inline __u64 vtep_service_deadline4(void)
+{
+	return ktime_get_ns() + VTEP_SERVICE_QUIET_NS;
+}
+
+#ifndef VTEP_SERVICE_COLLECTOR
+static __noinline bool
+vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *tcp,
+		    int tcp_len, bool reply)
+{
+	__u64 *sent_fin, *received_fin, fin, now, old;
+	__u64 state = vtep_service_state4(binding);
+	__u16 header_len = tcp->doff * 4;
+	__u32 ack = bpf_ntohl(tcp->ack_seq);
+
+	if (state == VTEP_SERVICE_COLLECTING || header_len < sizeof(*tcp) ||
+	    header_len > tcp_len)
+		return false;
+
+	if (tcp->syn && (tcp->fin || tcp->rst ||
+			 (reply ? (!tcp->ack || ack != bpf_ntohl(binding->client_isn) + 1) :
+			  (tcp->ack || tcp->seq != binding->client_isn || header_len != tcp_len))))
+		return false;
+
+	if (state & VTEP_SERVICE_OPENING) {
+		if (reply && tcp->syn) {
+			old = __sync_val_compare_and_swap(&binding->lifecycle, state, 0);
+			return old == state || !old;
+		}
+		if (reply && tcp->rst && tcp->ack && ack == bpf_ntohl(binding->client_isn) + 1)
+			return true;
+		if (reply || !tcp->syn)
+			return false;
+
+		now = VTEP_SERVICE_OPENING | vtep_service_deadline4();
+		if (now > state)
+			state = __sync_val_compare_and_swap(&binding->lifecycle, state, now);
+		return state != VTEP_SERVICE_COLLECTING;
+	}
+
+	/* A FIN is only evidence once the opposite direction acknowledges its
+	 * end sequence. Both directions must close before we arm a deadline.
+	 * Never infer closure from idle time or a reset on an established flow.
+	 */
+	if (!tcp->syn && !tcp->rst && (tcp->fin || tcp->ack)) {
+		sent_fin = reply ? &binding->backend_fin : &binding->client_fin;
+		received_fin = reply ? &binding->client_fin : &binding->backend_fin;
+		if (tcp->fin) {
+			__u32 end = bpf_ntohl(tcp->seq) + (__u32)(tcp_len - header_len) + 1;
+
+			__sync_val_compare_and_swap(sent_fin, 0, VTEP_SERVICE_FIN_SEEN | end);
+		}
+		if (tcp->ack) {
+			fin = __sync_val_compare_and_swap(received_fin, 0, 0);
+			if ((fin >> 32) == (VTEP_SERVICE_FIN_SEEN >> 32) && (__u32)fin == ack)
+				__sync_fetch_and_or(received_fin, VTEP_SERVICE_FIN_ACKED);
+		}
+	}
+
+	if (!state &&
+	    (!(__sync_val_compare_and_swap(&binding->client_fin, 0, 0) & VTEP_SERVICE_FIN_ACKED) ||
+	     !(__sync_val_compare_and_swap(&binding->backend_fin, 0, 0) & VTEP_SERVICE_FIN_ACKED)))
+		return true;
+
+	/* A retransmission extends the quiet period unless collection claimed
+	 * the binding first. Never replace that claim with a live deadline.
+	 */
+	now = vtep_service_deadline4();
+	old = __sync_val_compare_and_swap(&binding->lifecycle, state, now > state ? now : state);
+	return old != VTEP_SERVICE_COLLECTING;
+}
+#else
+static long
+vtep_service_collect_one4(void *map, const struct vtep_service_reply4 *reply,
+			  struct vtep_service_binding4 *binding, const __u64 *now)
+{
+	const struct vtep_service_snat4 *forward;
+	__u64 state = vtep_service_state4(binding);
+
+	if (!state || state == VTEP_SERVICE_COLLECTING || (state & ~VTEP_SERVICE_OPENING) > *now)
+		return 0;
+	forward = map_lookup_elem(&cilium_vtep_svc_fwd4, &binding->request);
+	if (!forward || forward->port != reply->router_port ||
+	    forward->backend_node != binding->backend_node)
+		return 0;
+	if (__sync_val_compare_and_swap(&binding->lifecycle, state, VTEP_SERVICE_COLLECTING) != state)
+		return 0;
+
+	/* First remove the published request. The reply reservation prevents
+	 * allocators from reusing the port until both map entries are gone.
+	 */
+	if (!map_delete_elem(&cilium_vtep_svc_fwd4, &binding->request))
+		map_delete_elem(map, reply);
+	return 0;
+}
+
+static __always_inline int vtep_service_collect4(void)
+{
+	__u64 now = ktime_get_ns();
+
+	return for_each_map_elem(&cilium_vtep_svc_rev4, &vtep_service_collect_one4, &now, 0) < 0 ?
+	       -EPERM : 0;
+}
+#endif

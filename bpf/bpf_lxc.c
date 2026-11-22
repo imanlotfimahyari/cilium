@@ -1101,7 +1101,7 @@ lxc_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, enum ct_statu
 		       const struct ct_state *ct_state, struct trace_ctx *trace)
 {
 	struct ipv4_ct_tuple tuple = {};
-	const struct vtep_service_binding4 *binding;
+	struct vtep_service_binding4 *binding;
 	struct vtep_service_reply4 reply;
 	fraginfo_t fraginfo = ipfrag_encode_ipv4(ip4);
 	int l4_off = ETH_HLEN + ipv4_hdrlen(ip4);
@@ -1133,7 +1133,8 @@ lxc_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, enum ct_statu
 	ret = vtep_core_reply_peer4(ctx, &peer);
 	if (IS_ERR(ret) || peer)
 		return DROP_INVALID;
-	return vtep_service_reverse4(ctx, &tuple, &reply, l4_off, binding, trace);
+	return vtep_service_reverse4(ctx, &tuple, &reply, l4_off,
+				     bpf_ntohs(ip4->tot_len) - ipv4_hdrlen(ip4), binding, trace);
 #endif
 }
 #endif
@@ -2231,14 +2232,21 @@ ipv4_policy(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 src_label,
 
 #ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
 	if (vtep_service_enabled4()) {
-		verdict = vtep_service_ingress4(ctx, ip4, src_label, from_tunnel);
+		verdict = vtep_service_ingress4(ctx, ip4, &src_label, from_tunnel);
 		if (IS_ERR(verdict))
 			return verdict;
-#ifndef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
 		if (ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_LOCAL_DELIVERY ||
-		    ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_REMOTE_DELIVERY)
+		    ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_REMOTE_DELIVERY) {
+#ifndef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
 			return DROP_EP_NOT_READY;
+#else
+			/* Service ingress must pass ingress policy even when
+			 * a conflicting CT entry remains for the wire tuple.
+			 */
+			if (ret == CT_REPLY || ret == CT_RELATED || ct_state->loopback)
+				return DROP_INVALID;
 #endif
+		}
 	}
 #endif
 

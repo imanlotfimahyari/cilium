@@ -1,0 +1,85 @@
+// SPDX-License-Identifier: Apache-2.0
+// Copyright Authors of Cilium
+// This file was not reviewed by a human before submission
+
+package vtep
+
+import (
+	"testing"
+
+	"github.com/cilium/cilium/pkg/datapath/vtep/returnaffinity"
+)
+
+func TestConfigureServiceIdentities(t *testing.T) {
+	tests := []struct {
+		name        string
+		assignments []string
+		fixed       map[string]string
+		wantIDs     [2]uint16
+		invalid     bool
+	}{
+		{name: "default world"},
+		{
+			name:        "separate tenants",
+			assignments: []string{"192.0.2.2=129", "192.0.2.1=128"},
+			fixed:       map[string]string{"128": "vtep-tenant-a", "129": "vtep-tenant-b"},
+			wantIDs:     [2]uint16{128, 129},
+		},
+		{
+			name:        "shared tenant",
+			assignments: []string{"192.0.2.1=128", "192.0.2.2=128"},
+			fixed:       map[string]string{"128": "vtep-tenant-a"},
+			wantIDs:     [2]uint16{128, 128},
+		},
+		{
+			name: "missing peer", assignments: []string{"192.0.2.1=128"},
+			invalid: true,
+		},
+		{
+			name:        "duplicate peer",
+			assignments: []string{"192.0.2.1=128", "192.0.2.1=128"},
+			invalid:     true,
+		},
+		{
+			name:        "unconfigured peer",
+			assignments: []string{"192.0.2.1=128", "192.0.2.3=128"},
+			fixed:       map[string]string{"128": "vtep-tenant-a"},
+			invalid:     true,
+		},
+		{
+			name:        "non-tenant fixed identity",
+			assignments: []string{"192.0.2.1=128", "192.0.2.2=129"},
+			fixed:       map[string]string{"128": "vtep-tenant-a", "129": "some-other-purpose"},
+			invalid:     true,
+		},
+		{
+			name:        "same label for different identities",
+			assignments: []string{"192.0.2.1=128", "192.0.2.2=129"},
+			fixed:       map[string]string{"128": "vtep-tenant-a", "129": "vtep-tenant-a"},
+			invalid:     true,
+		},
+		{
+			name:        "built-in identity",
+			assignments: []string{"192.0.2.1=2", "192.0.2.2=129"},
+			invalid:     true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			peers := []returnaffinity.Peer{
+				{Address: [4]byte{192, 0, 2, 1}}, {Address: [4]byte{192, 0, 2, 2}},
+			}
+			if err := configureServiceIdentities(peers, tt.assignments, tt.fixed); (err != nil) != tt.invalid {
+				t.Fatalf("unexpected validation result: %v", err)
+			}
+			if tt.invalid {
+				return
+			}
+			for i, want := range tt.wantIDs {
+				if peers[i].ServiceIdentity != want || (want != 0 && peers[i].ServiceLabel == "") {
+					t.Fatalf("peer %d got identity %d and label %q", i, peers[i].ServiceIdentity, peers[i].ServiceLabel)
+				}
+			}
+		})
+	}
+}

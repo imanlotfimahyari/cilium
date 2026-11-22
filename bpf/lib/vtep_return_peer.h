@@ -6,7 +6,7 @@
 
 struct vtep_socket_peer {
 	__u8 mac[6];
-	__u8 reserved[2];
+	__u16 service_identity;
 };
 
 /* Exact configured outer endpoint -> inner destination MAC. A client-prefix

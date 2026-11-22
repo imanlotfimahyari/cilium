@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission
 
 package vtep
 
@@ -7,13 +8,17 @@ import (
 	"fmt"
 	"log/slog"
 	"net/netip"
+	"strings"
 
 	"github.com/cilium/hive/cell"
 	"github.com/cilium/hive/job"
 	"github.com/spf13/pflag"
+	"k8s.io/apimachinery/pkg/util/validation"
 
+	"github.com/cilium/cilium/pkg/datapath/tunnel"
 	"github.com/cilium/cilium/pkg/datapath/vtep/returnaffinity"
 	"github.com/cilium/cilium/pkg/defaults"
+	"github.com/cilium/cilium/pkg/identity"
 	"github.com/cilium/cilium/pkg/mac"
 	"github.com/cilium/cilium/pkg/maps/vtep"
 	"github.com/cilium/cilium/pkg/option"
@@ -44,9 +49,15 @@ type vtepManagerParams struct {
 	VTEPMap  vtep.Map
 	Config   config
 	Affinity *returnaffinity.Controller
+	Tunnel   tunnel.Config
 }
 
 func newVTEPManager(params vtepManagerParams) error {
+	if len(params.Config.VTEPServicePeerIdentities) != 0 &&
+		(!option.Config.EnableVTEP || params.Affinity == nil || !params.Affinity.Enabled() ||
+			params.Tunnel.EncapProtocol() != tunnel.Geneve) {
+		return fmt.Errorf("vtep-service-peer-identities requires experimental Geneve VTEP return affinity")
+	}
 	if !option.Config.EnableVTEP {
 		return nil
 	}
@@ -60,6 +71,9 @@ func newVTEPManager(params vtepManagerParams) error {
 		for i, p := range validatedConfig.vtepEndpoints {
 			peers[i].Address = p.As4()
 			copy(peers[i].MAC[:], validatedConfig.vtepMACs[i][:])
+		}
+		if err := configureServiceIdentities(peers, params.Config.VTEPServicePeerIdentities, option.Config.FixedIdentityMapping); err != nil {
+			return err
 		}
 		if err := params.Affinity.ConfigurePeers(peers); err != nil {
 			return err
@@ -82,11 +96,52 @@ func newVTEPManager(params vtepManagerParams) error {
 	return nil
 }
 
+// configureServiceIdentities requires a mapping for every exact peer when
+// tenant policy is enabled. The same fixed identity may serve multiple peers
+// for one tenant. Its label is journaled so changing it also requires a drain.
+func configureServiceIdentities(peers []returnaffinity.Peer, assignments []string, fixed map[string]string) error {
+	if len(assignments) == 0 {
+		return nil
+	}
+	if len(assignments) != len(peers) {
+		return fmt.Errorf("vtep-service-peer-identities must cover every exact VTEP peer")
+	}
+	mappings := make(map[string]string, len(assignments))
+	for _, assignment := range assignments {
+		address, value, ok := strings.Cut(assignment, "=")
+		if _, duplicate := mappings[address]; !ok || duplicate {
+			return fmt.Errorf("vtep-service-peer-identities requires a single address=identity assignment per peer")
+		}
+		mappings[address] = value
+	}
+	for i := range peers {
+		peer := &peers[i]
+		value := mappings[netip.AddrFrom4(peer.Address).String()]
+		id, err := identity.ParseNumericIdentity(value)
+		if err != nil || !identity.IsUserReservedIdentity(id) || value != id.StringID() {
+			return fmt.Errorf("each exact VTEP peer requires a canonical user-reserved Service identity")
+		}
+		label := fixed[value]
+		if !strings.HasPrefix(label, "vtep-tenant-") || len(validation.IsDNS1123Label(label)) != 0 {
+			return fmt.Errorf("VTEP Service identities require fixed-identity-mapping labels named vtep-tenant-*")
+		}
+		for otherID, otherLabel := range fixed {
+			if otherID != value && otherLabel == label {
+				return fmt.Errorf("each VTEP tenant label must belong to exactly one fixed identity")
+			}
+		}
+		peer.ServiceIdentity = uint16(id)
+		peer.ServiceLabel = label
+	}
+	return nil
+}
+
 type config struct {
-	VTEPSyncInterval time.Duration
-	VTEPEndpoint     []string
-	VTEPCIDR         []string
-	VTEPMAC          []string
+	VTEPSyncInterval          time.Duration
+	VTEPEndpoint              []string
+	VTEPCIDR                  []string
+	VTEPMAC                   []string
+	VTEPServicePeerIdentities []string
 }
 
 func (r config) Flags(flags *pflag.FlagSet) {
@@ -94,6 +149,7 @@ func (r config) Flags(flags *pflag.FlagSet) {
 	flags.StringSlice("vtep-endpoint", r.VTEPEndpoint, "List of VTEP IP addresses")
 	flags.StringSlice("vtep-cidr", r.VTEPCIDR, "List of VTEP CIDRs that will be routed towards VTEPs for traffic cluster egress")
 	flags.StringSlice("vtep-mac", r.VTEPMAC, "List of VTEP MAC addresses for forwarding traffic outside the cluster")
+	flags.StringSlice("vtep-service-peer-identities", r.VTEPServicePeerIdentities, "Exact VTEP peer IPv4 address to fixed tenant policy identity mappings for experimental Geneve Services")
 }
 
 func (r config) validatedConfig() (*vtepManagerConfig, error) {

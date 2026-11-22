@@ -7,7 +7,8 @@
 #define ENABLE_VTEP_RETURN_COOKIE_AFFINITY 1
 #ifdef ENABLE_VTEP_RETURN_COOKIE_AFFINITY
 #include "lib/vtep_return_cookie_producer.h"
-#include "lib/vtep_return_service_maps.h"
+#define VTEP_SERVICE_COLLECTOR 1
+#include "lib/vtep_return_service_state.h"
 #endif
 #include "lib/vtep_return_timewait_producer.h"
 
@@ -57,7 +58,7 @@ __section("tc/vtep_collect")
 int cil_vtep_collect(__maybe_unused struct __sk_buff *ctx)
 {
 #ifdef ENABLE_VTEP_RETURN_COOKIE_AFFINITY
-	if (vtep_cookie_collect4())
+	if (vtep_cookie_collect4() || vtep_service_collect4())
 		return TC_ACT_SHOT;
 #endif
 	return (vtep_socket_collect4() || vtep_timewait_collect4()) ? TC_ACT_SHOT : TC_ACT_OK;

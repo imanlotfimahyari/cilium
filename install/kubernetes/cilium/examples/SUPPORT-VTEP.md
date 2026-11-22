@@ -20,11 +20,13 @@ This is an experimental, default-off personal-fork feature.
 | External-peer connection-specific IPv4/TCP return path | Present; immutable socket-owned peer, normal Cilium policy/CT ordering | Isolated on the two reviewed Ubuntu kernels and the exact AL2023 kernel; cluster validation is pending |
 | Direct-pod IPv4/TCP over Geneve | Uses the same exact peer and VNI checks on the Geneve overlay with DSR disabled | Two-peer Linux Geneve fixture on Debian 6.12.117 and the exact AL2023 build. BIG-IP and Kubernetes validation pending |
 | Geneve to a TCP LoadBalancer VIP with a local backend | Cilium selects the backend. The ingress node applies DNAT and SNAT. The backend's reply restores the VIP and client tuple and returns to the exact ingress peer | Linux Geneve fixture with two peers sharing the same client tuple |
-| Geneve to a TCP LoadBalancer VIP with a remote backend | The ingress node sends the translated traffic over the Cilium Geneve overlay with WORLD identity. The backend replies through that node, which reverses the translations and chooses the original peer | Two-node Linux Geneve fixture with real tunnel packets and Cilium endpoint policy |
+| Geneve to a TCP LoadBalancer VIP with a remote backend | The ingress node relays the translated traffic with verified external-peer metadata. The backend replies through the same ingress node | Two-node Linux Geneve fixture with real tunnel packets and Cilium endpoint policy |
+| Service tenant ingress policy | Optional fixed Cilium policy identity per exact peer, applied after local binding or remote relay verification | Isolated packet fixtures cover overlapping client tuples and per-tenant policy denial. Kubernetes policy selector deployment is pending |
+| Service binding reclamation | Collector removes unanswered SYNs and acknowledged bidirectional FIN closes after a 120-second quiet period. Active bindings have no idle eviction | Isolated fixtures exercise both eligible states and preserve active traffic. Production churn and delayed-packet bounds remain unmeasured |
 | AF_INET and AF_INET6 listeners accepting IPv4 | Present; both mapped addresses checked against kernel IPv4 fields | Tested in isolated fixtures; IPv6 forwarding is outside scope |
 | TIME-WAIT pure IPv4 ACK replies | Present; exact socket-incarnation transfer and one-time packet proof | Tested with queued ACKs, tuple reuse, policy/CT, duplicates and GC under the reviewed buffering contract |
 | Trusted external VXLAN SYN cookies | Present; SYN/SYN-ACK/ACK evidence binds the exact kernel-created child | Earlier lifecycle/pressure evidence at v24-v29; exact AL2023 forced-cookie IPv4 and IPv4-mapped IPv6 fixtures also pass |
-| Agent initialization/restoration/cleanup | Present; canonical pins, readiness, periodic GC, endpoint retirement and drain/disable | Schema 4 controller restore is covered by the VM fixture. Full-daemon restart, expiry/GC, replacement and drain/disable evidence comes from the earlier kernel-port checkpoint |
+| Agent initialization/restoration/cleanup | Present; canonical pins, readiness, periodic GC, endpoint retirement and drain/disable | Controller restore is exercised by the VM fixture. Full-daemon restart, expiry/GC, replacement and drain/disable evidence comes from the earlier kernel-port checkpoint |
 | Bounded maps/history and diagnostics | Present; no eviction of established ownership; read-only map/stage/headroom report | Controlled pressure tests and unit/race checks; sustained legitimate native throughput remains unmeasured |
 | Helm chart, full defaults and EKS/VTEP example | Present; `vtep.experimentalReturnAffinity.enabled=false` | Render/lint/package tests; images have not been built/run on EKS here |
 | Actual Kubernetes CNI, normal identities and NetworkPolicy together | Harness present | Not executed; separate packet-policy fixtures do not establish combined cluster behavior |
@@ -47,16 +49,24 @@ respective checkpoints.
 | Selection | Newly created eligible synchronous CNI endpoints; recreate existing pods to opt in; install hooks before listening |
 | Peers | Exact configured outer IP/tunnel MAC pairs; client ranges separate from node/pod/Service ranges; underlay must enforce trusted origins |
 | Configuration lifecycle | Startup-only flag; explicit agent rollout; peers frozen while active; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
-| State compatibility | Canonical map schema 4 and journal format 2. Drain and disable schema 3 with the previous binary before upgrading. Restore requires compatible map IDs/program tags/hooks/boot/history |
+| State compatibility | Canonical map schema 5 and journal format 2. Drain and disable schema 4 with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
 
-Exact peer matching is not cryptographic authentication. Return affinity does
-not provide tenant isolation or separate policy identities per external peer.
+Exact peer matching relies on trusted underlay origins. Configure underlay
+source enforcement for the admitted external endpoints and cluster node peers.
 
-For a tunneled Service VIP, both backend placements see the ingress Cilium
-router IP as the TCP client. Kubernetes ingress policy sees WORLD identity.
-Cilium evaluates the Service source ranges against the original client IP
-before applying NAT. A pod policy or application that needs the original
-client IP is outside this path's contract.
+Both backend placements see the ingress Cilium router IP as the TCP client.
+Service source ranges use the original client IP before NAT. Pod ingress
+policy defaults to WORLD. To distinguish tenants, configure identical
+`fixed-identity-mapping` and `vtep-service-peer-identities` assignments on
+participating nodes. Apply the tenant policies before enabling the mapping.
+The peer mapping must cover every exact VTEP. Multiple peers may share one
+tenant identity. A policy selects the identity using `reserved:vtep-tenant-*`
+labels. Tenant labels need unique numeric IDs from 128 through 255.
+The backend derives the identity from the peer mapping after validating the
+local binding or the remote relay. Tenant IDs are rejected on ingress Geneve
+VNIs. Direct-pod traffic retains its existing policy identity. Fixed identity
+mapping is deprecated in the upstream version used here and needs a
+replacement before rebasing to a version that removes it.
 
 Reserve TCP ports 10000–19999 on each participating node's Cilium IPv4 router
 address for this experiment. Keep other listeners, source port allocators and
@@ -65,11 +75,15 @@ version on the ingress and backend nodes. Inter-node routing must agree
 with the exact router and backend associations in Cilium's IP cache.
 
 Each ingress node retains up to 4,096 Service bindings in two canonical,
-non-evicting maps. Bindings survive a compatible agent restart and have no
-automatic reclamation. Repeated use of the same peer, client, frontend and
-backend tuple reuses its binding. New distinct tuples can exhaust capacity
-and fail closed. Drain the selected traffic before disabling or resetting
-the maps. These limits suit controlled experiments with bounded churn.
+non-evicting maps. An unanswered SYN expires after 120 seconds of quiet. On
+an established flow, the collector requires both FINs and their matching
+ACKs, then 120 seconds of quiet before releasing the pair. Within quarantine,
+matching retransmissions can extend the deadline. A new lifetime accepts a
+SYN-ACK matching its client SYN. Tuple reuse assumes old packets leave the
+network within the quiet period. Established idle, reset and incomplete
+close paths can retain bindings until the operator drains the traffic and
+resets the runtime. Pressure fails closed when the maps fill. Bindings
+survive a compatible agent restart. Collection pauses during agent outages.
 
 ## Unsupported paths and fundamental limits
 
@@ -96,7 +110,7 @@ historical checkpoints only.
   transient map counts are not a total kernel memory bound. Failed allocation
   grants no authority. Pressure can reject new handshakes/handoffs/proofs while
   existing owners remain intact. Agent outages pause collection.
-- The complete graph has 20 maps and eight tracing hooks, plus sockops,
+- The complete graph has 21 maps and eight tracing hooks, plus sockops,
   selected-pod ingress/pre-queue TCX hooks and endpoint retirement guards.
   No safe tracing-hook removal has been established.
 - Journal admissions plus exact retired-cookie ranges are capped at 8,192;

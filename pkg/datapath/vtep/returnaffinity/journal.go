@@ -34,8 +34,10 @@ type cookieRange struct {
 }
 
 type Peer struct {
-	Address [4]byte
-	MAC     [6]byte
+	Address         [4]byte
+	MAC             [6]byte
+	ServiceIdentity uint16 `json:",omitempty"`
+	ServiceLabel    string `json:",omitempty"`
 }
 
 // EndpointRegistration is captured by the synchronous CNI build. Cookies and

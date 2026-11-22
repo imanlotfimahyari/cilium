@@ -16,26 +16,27 @@ import (
 )
 
 const (
-	SocketControlMap  = "cilium_vtep_sock_ctl4"
-	SocketNonceMap    = "cilium_vtep_nonce4"
-	SocketAdmitMap    = "cilium_vtep_admit4"
-	SocketRequestMap  = "cilium_vtep_req4"
-	SocketOwnerMap    = "cilium_vtep_sock4"
-	SocketPeerMap     = "cilium_vtep_peers4"
-	ServiceForwardMap = "cilium_vtep_svc_fwd4"
-	ServiceReverseMap = "cilium_vtep_svc_rev4"
-	TimewaitOwnerMap  = "vtep_tw_owners"
-	TimewaitLifeMap   = "vtep_tw_stats"
-	TimewaitScopeMap  = "tw_reply_scope"
-	TimewaitPacketMap = "tw_output_packet"
-	TimewaitProofMap  = "cilium_vtep_tw_proof4"
-	TimewaitStatsMap  = "tw_packet_stats"
-	CookieLedgerMap   = "cookie_peer_ledger"
-	CookieACKMap      = "cilium_vtep_ck_ack4"
-	CookieChildMap    = "vtep_ck_child4"
-	CookiePacketMap   = "ck_output_packet"
-	CookieStatsMap    = "vtep_ck_stats"
-	SocketSchemaMap   = "cilium_vtep_sock_schema"
+	SocketControlMap   = "cilium_vtep_sock_ctl4"
+	SocketNonceMap     = "cilium_vtep_nonce4"
+	SocketAdmitMap     = "cilium_vtep_admit4"
+	SocketRequestMap   = "cilium_vtep_req4"
+	SocketOwnerMap     = "cilium_vtep_sock4"
+	SocketPeerMap      = "cilium_vtep_peers4"
+	ServiceForwardMap  = "cilium_vtep_svc_fwd4"
+	ServiceReverseMap  = "cilium_vtep_svc_rev4"
+	ServiceIdentityMap = "cilium_vtep_svc_ids"
+	TimewaitOwnerMap   = "vtep_tw_owners"
+	TimewaitLifeMap    = "vtep_tw_stats"
+	TimewaitScopeMap   = "tw_reply_scope"
+	TimewaitPacketMap  = "tw_output_packet"
+	TimewaitProofMap   = "cilium_vtep_tw_proof4"
+	TimewaitStatsMap   = "tw_packet_stats"
+	CookieLedgerMap    = "cookie_peer_ledger"
+	CookieACKMap       = "cilium_vtep_ck_ack4"
+	CookieChildMap     = "vtep_ck_child4"
+	CookiePacketMap    = "ck_output_packet"
+	CookieStatsMap     = "vtep_ck_stats"
+	SocketSchemaMap    = "cilium_vtep_sock_schema"
 )
 
 var ErrSocketRollbackRequiresQuiescence = errors.New("socket-affinity rollback requires draining and replacing the selected namespaces")
@@ -46,7 +47,7 @@ type socketSchema struct {
 	Magic    uint64
 }
 
-var currentSocketSchema = socketSchema{Version: 4, Magic: 0x56544550534f434b}
+var currentSocketSchema = socketSchema{Version: 5, Magic: 0x56544550534f434b}
 
 // SocketBundle owns descriptors, not socket lifetimes. Closing it preserves all
 // pins and actual kernel map identities. The caller must serialize controllers
@@ -67,7 +68,8 @@ func socketMapSpecs(capacity uint32) []*ebpf.MapSpec {
 		{Name: SocketOwnerMap, Type: ebpf.SkStorage, KeySize: 4, ValueSize: 32, Flags: unix.BPF_F_NO_PREALLOC},
 		{Name: SocketPeerMap, Type: ebpf.Hash, KeySize: 4, ValueSize: 8, MaxEntries: 64},
 		{Name: ServiceForwardMap, Type: ebpf.Hash, KeySize: 24, ValueSize: 8, MaxEntries: 4096},
-		{Name: ServiceReverseMap, Type: ebpf.Hash, KeySize: 12, ValueSize: 28, MaxEntries: 4096},
+		{Name: ServiceReverseMap, Type: ebpf.Hash, KeySize: 12, ValueSize: 56, MaxEntries: 4096},
+		{Name: ServiceIdentityMap, Type: ebpf.Hash, KeySize: 4, ValueSize: 1, MaxEntries: 64},
 		{Name: TimewaitOwnerMap, Type: ebpf.Hash, KeySize: 8, ValueSize: 48, MaxEntries: capacity},
 		{Name: TimewaitLifeMap, Type: ebpf.Array, KeySize: 4, ValueSize: 24, MaxEntries: 1},
 		{Name: TimewaitScopeMap, Type: ebpf.PerCPUArray, KeySize: 4, ValueSize: 72, MaxEntries: 1},
