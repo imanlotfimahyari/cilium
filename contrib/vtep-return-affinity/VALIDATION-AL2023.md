@@ -1,4 +1,3 @@
-<!-- This file was not reviewed by a human before submission -->
 
 # Exact AL2023 kernel port
 

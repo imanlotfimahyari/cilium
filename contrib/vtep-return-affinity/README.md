@@ -1,4 +1,3 @@
-<!-- This file was not reviewed by a human before submission -->
 
 # Experimental IPv4/TCP tunnel return affinity
 

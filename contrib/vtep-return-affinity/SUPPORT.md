@@ -1,4 +1,3 @@
-<!-- This file was not reviewed by a human before submission -->
 
 # Current VTEP return-affinity support and validation
 

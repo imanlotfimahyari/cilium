@@ -1,4 +1,3 @@
-<!-- This file was not reviewed by a human before submission -->
 
 # Agent-managed external VXLAN SYN-cookie ownership
 

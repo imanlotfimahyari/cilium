@@ -1,4 +1,3 @@
-<!-- This file was not reviewed by a human before submission -->
 # Upstream-main integration checkpoint — 6 November 2026
 
 Branch: `experimental/vtep-return-affinity-lab-v29`.

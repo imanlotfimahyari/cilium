@@ -1,4 +1,3 @@
-<!-- This file was not reviewed by a human before submission -->
 
 # v28: external Kubernetes harness and read-only pressure context
 
