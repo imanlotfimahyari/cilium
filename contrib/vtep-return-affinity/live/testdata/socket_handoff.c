@@ -1,6 +1,5 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
-/* This file was not reviewed by a human before submission */
 
 /* Integration driver for the real hand-off helpers, not production Cilium.
  * The root-owned policy map is a test verdict source, not Cilium policy.
