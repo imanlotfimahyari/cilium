@@ -1,5 +1,4 @@
 #!/usr/bin/env python3
-# This file was not reviewed by a human before submission
 # SPDX-License-Identifier: Apache-2.0
 # Copyright Authors of Cilium
 """Validate native IPv4 TCP and actual CNI/identity/policy/lifecycle in a disposable lab.
