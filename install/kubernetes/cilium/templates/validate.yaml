@@ -1,4 +1,3 @@
-{{- /* This file was not reviewed by a human before submission */ -}}
 {{/* Early chart guard; kernel BTF/tracing and restore compatibility remain agent checks. */}}
 {{- if (dig "vtep" "experimentalReturnAffinity" "enabled" false .Values.AsMap) }}
   {{- if or (not .Values.vtep.enabled) (not .Values.ipv4.enabled) .Values.ipv6.enabled
