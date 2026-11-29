@@ -7,6 +7,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"maps"
 
 	v3 "github.com/envoyproxy/go-control-plane/envoy/service/discovery/v3"
 
@@ -79,11 +80,10 @@ func NewEndpointSource(k *watchers.K8sCiliumEndpointsWatcher, sp *StreamProcesso
 	}
 }
 
-// isNamespaceEnrolled checks if the given namespace is enrolled for ztunnel processing.
-func (es *EndpointSource) isNamespaceEnrolled(namespace string) bool {
-	txn := es.sp.db.ReadTxn()
-	_, _, found := es.sp.enrolledNamespaceTable.Get(txn, table.EnrolledNamespaceByName(namespace))
-	return found
+func (es *EndpointSource) isEndpointEnrolled(txn statedb.ReadTxn, cep *types.CiliumEndpoint) bool {
+	tbl := es.sp.enrolledNamespaceTable
+	_, _, namespaceEnrolled := tbl.Get(txn, table.EnrolledNamespaceByName(cep.Namespace))
+	return namespaceEnrolled || table.PodIsEnrolled(txn, tbl, cep.Namespace, cep.GetPodUID())
 }
 
 // Interface different data sources need to implement for usage with StreamProcessor.
@@ -152,13 +152,12 @@ func computeEndpointDiff(oldCEPs, newCEPs map[string]*types.CiliumEndpoint) (add
 
 // handleCESUpsert processes an upsert event for a CiliumEndpointSlice.
 // Returns an EndpointEventCollection containing the diff events.
-func (es *EndpointSource) handleCESUpsert(ces *v2alpha1.CiliumEndpointSlice, cesCache map[resource.Key]map[string]*types.CiliumEndpoint, key resource.Key) EndpointEventCollection {
+func (es *EndpointSource) handleCESUpsert(newCEPs map[string]*types.CiliumEndpoint, cesCache map[resource.Key]map[string]*types.CiliumEndpoint, key resource.Key) EndpointEventCollection {
 	oldCEPs := cesCache[key]
 	if oldCEPs == nil {
 		oldCEPs = make(map[string]*types.CiliumEndpoint)
 	}
 
-	newCEPs := convertCESToEndpointMap(ces)
 	added, updated, removed := computeEndpointDiff(oldCEPs, newCEPs)
 
 	var events EndpointEventCollection
@@ -166,14 +165,17 @@ func (es *EndpointSource) handleCESUpsert(ces *v2alpha1.CiliumEndpointSlice, ces
 	events.AppendEndpoints(CREATE, added)
 	events.AppendEndpoints(CREATE, updated) // Updates are treated as CREATE
 
-	cesCache[key] = newCEPs
+	if len(newCEPs) == 0 {
+		delete(cesCache, key)
+	} else {
+		cesCache[key] = newCEPs
+	}
 	return events
 }
 
 // handleCESDelete processes a delete event for a CiliumEndpointSlice.
 // Returns an EndpointEventCollection containing REMOVED events for all endpoints.
-func (es *EndpointSource) handleCESDelete(ces *v2alpha1.CiliumEndpointSlice, cesCache map[resource.Key]map[string]*types.CiliumEndpoint, key resource.Key) EndpointEventCollection {
-	endpoints := convertCESToEndpointMap(ces)
+func (es *EndpointSource) handleCESDelete(endpoints map[string]*types.CiliumEndpoint, cesCache map[resource.Key]map[string]*types.CiliumEndpoint, key resource.Key) EndpointEventCollection {
 	events := make(EndpointEventCollection, 0, len(endpoints))
 	for _, ep := range endpoints {
 		events = append(events, &EndpointEvent{Type: REMOVED, CiliumEndpoint: ep})
@@ -210,21 +212,17 @@ func (es *EndpointSource) SubscribeToEndpointEvents(ctx context.Context, syncCh 
 				continue
 			}
 
-			if !es.isNamespaceEnrolled(e.Object.Namespace) {
-				es.sp.log.Debug("Skipping processing of CiliumEndpointSlice in unenrolled namespace",
-					logfields.K8sNamespace, e.Object.Namespace,
-					logfields.Name, e.Object.GetName(),
-				)
-				e.Done(nil)
-				continue
-			}
-
+			endpoints := convertCESToEndpointMap(e.Object)
+			txn := es.sp.db.ReadTxn()
+			maps.DeleteFunc(endpoints, func(_ string, cep *types.CiliumEndpoint) bool {
+				return !es.isEndpointEnrolled(txn, cep)
+			})
 			var events EndpointEventCollection
 			switch e.Kind {
 			case resource.Upsert:
-				events = es.handleCESUpsert(e.Object, cesCache, e.Key)
+				events = es.handleCESUpsert(endpoints, cesCache, e.Key)
 			case resource.Delete:
-				events = es.handleCESDelete(e.Object, cesCache, e.Key)
+				events = es.handleCESDelete(endpoints, cesCache, e.Key)
 			}
 
 			if !synced {
@@ -261,8 +259,8 @@ func (es *EndpointSource) SubscribeToEndpointEvents(ctx context.Context, syncCh 
 			continue
 		}
 
-		if !es.isNamespaceEnrolled(e.Object.GetNamespace()) {
-			es.sp.log.Debug("Skipping processing of CiliumEndpoint in unenrolled namespace",
+		if !es.isEndpointEnrolled(es.sp.db.ReadTxn(), e.Object) {
+			es.sp.log.Debug("Skipping processing of CiliumEndpoint without enrollment",
 				logfields.K8sNamespace, e.Object.GetNamespace(),
 				logfields.Name, e.Object.GetName(),
 			)
@@ -312,6 +310,14 @@ func (sp *StreamProcessor) handleAddressTypeURL(req *v3.DeltaDiscoveryRequest) e
 	}
 
 	ctx := sp.stream.Context()
+	if sp.enrolledNamespaceTable != nil {
+		_, ready := sp.enrolledNamespaceTable.Initialized(sp.db.ReadTxn())
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-ready:
+		}
+	}
 
 	// Subscribe to endpoint events. The subscription buffers all replayed
 	// events until the initial Sync, then sends the batch on syncCh.
