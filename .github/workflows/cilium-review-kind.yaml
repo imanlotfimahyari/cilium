@@ -115,8 +115,71 @@ jobs:
            		},
            	})
            	return pods, err
+          diff --git a/Documentation/security/network/encryption-ztunnel.rst b/Documentation/security/network/encryption-ztunnel.rst
+          --- a/Documentation/security/network/encryption-ztunnel.rst
+          +++ b/Documentation/security/network/encryption-ztunnel.rst
+          @@ -88,9 +88,8 @@
+           Enrolling Namespaces
+           ====================
+           
+          -After enabling ztunnel in Cilium, you need to explicitly enroll namespaces to
+          -enable mTLS encryption for their workloads. This is done by applying a label
+          -to the namespace:
+          +After enabling ztunnel in Cilium, enroll workloads by labeling a namespace
+          +or individual pods. To enroll the entire namespace, label the namespace:
+           
+           .. code-block:: shell-session
+           
+          @@ -116,7 +115,7 @@
+           
+           When a namespace is enrolled:
+           
+          -* All existing pods in the namespace (except ztunnel pods themselves) are enrolled
+          +* All eligible existing pods in the namespace are enrolled
+           * Iptables rules are configured in each pod's network namespace for traffic redirection
+           * Pod metadata is sent to the ztunnel proxy via the ZDS protocol
+           * Future pods created in the namespace are automatically enrolled
+          @@ -127,11 +126,9 @@
+           
+               kubectl label namespace <namespace-name> io.cilium/mtls-enabled-
+           
+          -This will:
+          -
+          -#. Disenroll all pods in the namespace from ztunnel
+          -#. Remove the iptables rules from each pod's network namespace
+          -#. Notify ztunnel to stop processing traffic for those workloads
+          +Pods with their own enrollment label remain enrolled. For other pods, Cilium
+          +removes the redirection rules from their network namespaces and withdraws their
+          +workload information from ztunnel.
+           
+           Validate the Setup
+           ==================
+          @@ -218,10 +215,9 @@
+           |                  | Enrolled Pod            |           |
+           +------------------+-------------------------+-----------+
+           
+          -* **Enrolled Pod**: Cilium-managed K8s Pod running in a namespace enrolled in
+          -  ztunnel.
+          -* **Non-enrolled Pod**: Cilium-managed K8s Pod running in a namespace that is
+          -  not enrolled in ztunnel.
+          +* **Enrolled Pod**: An eligible Cilium-managed Pod with the enrollment label
+          +  on the Pod or its namespace.
+          +* **Non-enrolled Pod**: A Cilium-managed Pod without active ztunnel enrollment.
+           * **Node**: K8s host running Cilium, or Pod running in the host network
+             namespace. Nodes cannot be enrolled in ztunnel.
+           * **local** / **remote**: The destination runs on the same node as the origin
+          @@ -230,8 +226,7 @@
+           Limitations
+           ===========
+           
+          -* The ztunnel integration currently only supports enrollment via namespace
+          -  labels. Pod-level enrollment is not supported.
+          +* Host-network Pods and the ztunnel Pods themselves are excluded from enrollment.
+           
+           * Only TCP traffic is currently supported for mTLS encryption. UDP and other
+             protocols are not redirected to ztunnel.
           POD_PATCH
-          test "$(git write-tree)" = 7e0deca9f0e1a4a43021a9ea89e7497bb660d60c
+          test "$(git write-tree)" = 032d0b20f0d192f7f66db5f017c142a3a38210b2
 
       - name: Prepare kind configuration
         shell: bash
@@ -184,7 +247,8 @@ jobs:
             flags+=(--set encryption.enabled=true --set encryption.type=ztunnel)
           fi
           if [[ $CASE == spire ]]; then
-            flags+=(--set encryption.ztunnel.ca.type=spire)
+            flags+=(--set encryption.ztunnel.ca.type=spire
+              --set encryption.ztunnel.spire.install.server.dataStorage.storageClass=standard)
           fi
           helm upgrade --install cilium ./install/kubernetes/cilium -n kube-system "${flags[@]}"
           kubectl -n kube-system rollout status ds/cilium --timeout=6m
@@ -193,7 +257,13 @@ jobs:
             kubectl -n kube-system rollout status ds/ztunnel-cilium --timeout=5m
           fi
           if [[ $CASE == spire ]]; then
-            kubectl -n cilium-spire rollout status sts/spire-server --timeout=5m
+            if ! kubectl -n cilium-spire rollout status sts/spire-server --timeout=5m; then
+              kubectl get storageclass
+              kubectl -n cilium-spire get pvc,pods -o wide
+              kubectl -n cilium-spire describe pod spire-server-0
+              kubectl -n cilium-spire logs spire-server-0 --all-containers --tail=100 || true
+              exit 1
+            fi
           fi
 
       - name: Verify L2 announcements on the wire
@@ -295,13 +365,14 @@ jobs:
           mapfile -t nodes < <(kubectl get nodes -o json | jq -r '.items[].metadata.name | select(endswith("worker") or endswith("worker2"))' | sort)
           test "${#nodes[@]}" = 2
           make_pod() {
-            local name=$1 node=$2
+            local name=$1 node=$2 opted_in=${3:-false}
             cat <<YAML | kubectl apply -f -
           apiVersion: v1
           kind: Pod
           metadata:
             name: $name
             namespace: $namespace
+            labels: {io.cilium/mtls-enabled: '$opted_in'}
           spec:
             nodeName: $node
             serviceAccountName: shared
@@ -345,7 +416,7 @@ jobs:
           capture_traffic() {
             local expected=$1 pcap count capture
             pcap=$(mktemp)
-            sudo timeout --signal=INT 12 tcpdump -n -i any -U -w "$pcap" "dst host $server_ip and tcp dst port 15008" &
+            sudo timeout --signal=INT 12 tcpdump -n -i any -U -w - "dst host $server_ip and tcp dst port 15008" > "$pcap" &
             capture=$!
             sleep 1
             for attempt in {1..3}; do
@@ -421,8 +492,7 @@ jobs:
           wait_workload false "$server_uid"
           capture_traffic absent
           kubectl -n "$namespace" delete pod client --grace-period=0 --force --wait=true
-          make_pod client "${nodes[0]}"
-          kubectl -n "$namespace" label pod client "$label=true"
+          make_pod client "${nodes[0]}" true
           replacement_uid=$(read_pod client .metadata.uid)
           test "$replacement_uid" != "$client_uid"
           wait_workload true "$replacement_uid"
