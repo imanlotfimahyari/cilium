@@ -1,4 +1,3 @@
-<!-- This file was not reviewed by a human before submission -->
 
 # Isolate overlapping tenants at the TCP ingress edge
 

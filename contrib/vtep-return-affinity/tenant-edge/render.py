@@ -1,4 +1,3 @@
-# This file was not reviewed by a human before submission
 # SPDX-License-Identifier: Apache-2.0
 # Copyright Authors of Cilium
 """Render one non-transparent HAProxy TCP frontend per tenant network namespace."""
@@ -59,8 +58,7 @@ def render(tenants):
         distinct.update((egress, backend))
         ingress_ranges.append(ingress)
         uplink_addresses.extend((egress, backend))
-        configs[name] = f"""# This file was not reviewed by a human before submission
-# Install only in the dedicated network namespace for {name}.
+        configs[name] = f"""# Install only in the dedicated network namespace for {name}.
 global
     maxconn 1024
 

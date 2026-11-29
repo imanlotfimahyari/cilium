@@ -1,4 +1,3 @@
-# This file was not reviewed by a human before submission
 # SPDX-License-Identifier: Apache-2.0
 # Copyright Authors of Cilium
 """Exercise duplicate IPv4/TCP tuples across two independent ingress networks."""
