@@ -1,4 +1,3 @@
-<!-- This file was not reviewed by a human before submission -->
 # Build and install the fork's VTEP chart
 
 Use [the current support matrix](SUPPORT-VTEP.md) for the authoritative capability,

@@ -1,4 +1,3 @@
-<!-- This file was not reviewed by a human before submission -->
 # Chart and upstream-main checkpoint — 6 November 2026
 
 Upstream snapshot: `7d0c8c64dbdba8e101b35cd502371ea762590183` on
