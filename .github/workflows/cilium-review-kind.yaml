@@ -20,7 +20,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - {case: l2, ces: 'false', ref: 139b4e38906d14764738cfa6cb490b3f3fa359c1}
+          - {case: l2, ces: 'false', ref: c430eece1f86f385b49dd684e6fe53cf1dc42232}
           - {case: uid, ces: 'false', ref: 4bfb1bc32fc1010df5844ba569cdf718909f77a9}
           - {case: uid, ces: 'true', ref: 4bfb1bc32fc1010df5844ba569cdf718909f77a9}
           - {case: pod, ces: 'false', ref: c8388dbc13eff0204ae5fe11358574dc595c249a}
@@ -242,7 +242,10 @@ jobs:
             --set ciliumEndpointSlice.enabled="$CES"
           )
           if [[ $CASE == l2 ]]; then
-            flags+=(--set l2announcements.enabled=true --set devices=eth0)
+            flags+=(--set l2announcements.enabled=true --set devices=eth0
+              --set k8sClientRateLimit.qps=2 --set k8sClientRateLimit.burst=3
+              --set l2announcements.leaseDuration=75s --set l2announcements.leaseRenewDeadline=35s
+              --set l2announcements.leaseRetryPeriod=12s --set prometheus.enabled=true)
           else
             flags+=(--set encryption.enabled=true --set encryption.type=ztunnel)
           fi
@@ -352,6 +355,288 @@ jobs:
           done
           echo 'LoadBalancer IP kept answering ARP after deletion' >&2
           exit 1
+
+      - name: Verify bulk L2 deletion with client-side API throttling
+        if: matrix.case == 'l2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          namespace=l2-review
+          announcer=review-worker
+          probe=l2-bulk-arp
+          scratch=$(mktemp -d)
+          trap 'docker rm -f "$probe" >/dev/null 2>&1 || true; rm -rf "$scratch"' EXIT
+          docker run -d --name "$probe" --network kind --cap-add NET_RAW busybox:1.37 sleep 600
+
+          # Reserve a range disjoint from the same-name smoke test.
+          network=$(docker network inspect kind --format '{{json .IPAM.Config}}')
+          addresses=$(python3 -c 'import ipaddress, json, sys; net = next(ipaddress.ip_network(item["Subnet"]) for item in json.load(sys.stdin) if ":" not in item["Subnet"]); print("\n".join(str(net[i]) for i in range(-64, -47)))' <<< "$network")
+          mapfile -t ips <<< "$addresses"
+          test "${#ips[@]}" = 17
+          cat <<YAML | kubectl apply -f -
+          apiVersion: cilium.io/v2
+          kind: CiliumLoadBalancerIPPool
+          metadata:
+            name: review-bulk
+          spec:
+            blocks:
+              - start: "${ips[0]}"
+                stop: "${ips[16]}"
+          ---
+          apiVersion: cilium.io/v2alpha1
+          kind: CiliumL2AnnouncementPolicy
+          metadata:
+            name: review-bulk
+          spec:
+            serviceSelector:
+              matchLabels: {review: l2-bulk}
+            nodeSelector:
+              matchLabels: {kubernetes.io/hostname: "$announcer"}
+            interfaces: ['^eth0
+        if: matrix.case != 'l2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          namespace=ztunnel-review
+          label=io.cilium/mtls-enabled
+          kubectl create namespace "$namespace"
+          kubectl -n "$namespace" create serviceaccount shared
+          mapfile -t nodes < <(kubectl get nodes -o json | jq -r '.items[].metadata.name | select(endswith("worker") or endswith("worker2"))' | sort)
+          test "${#nodes[@]}" = 2
+          make_pod() {
+            local name=$1 node=$2 opted_in=${3:-false}
+            cat <<YAML | kubectl apply -f -
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: $name
+            namespace: $namespace
+            labels: {io.cilium/mtls-enabled: '$opted_in'}
+          spec:
+            nodeName: $node
+            serviceAccountName: shared
+            containers:
+              - name: test
+                image: busybox:1.37
+                command: [sh, -ec, 'mkdir -p /tmp/www; echo review-ok >/tmp/www/index.html; exec httpd -f -p 8080 -h /tmp/www']
+                readinessProbe:
+                  tcpSocket: {port: 8080}
+          YAML
+          }
+          make_pod client "${nodes[0]}"
+          make_pod server "${nodes[1]}"
+          kubectl -n "$namespace" wait --for=condition=Ready pod/client pod/server --timeout=180s
+          read_pod() { kubectl -n "$namespace" get pod "$1" -o "jsonpath={$2}"; }
+          client_uid=$(read_pod client .metadata.uid)
+          server_uid=$(read_pod server .metadata.uid)
+          server_ip=$(read_pod server .status.podIP)
+          
+          # Read the actual workloads advertised to each node's ztunnel from its admin API.
+          docker pull curlimages/curl:8.17.0
+          dump() {
+            docker run --rm --network "container:$1" curlimages/curl:8.17.0 \
+              --fail --silent --max-time 3 http://127.0.0.1:15000/config_dump
+          }
+          workloads_match() {
+            local expected=$1 uid=$2 node state
+            for node in "${nodes[@]}"; do
+              state=$(dump "$node") || return 1
+              jq -e --arg uid "$uid" --argjson e "$expected" '(.workloads | any(.uid == $uid)) == $e' >/dev/null <<< "$state" || return 1
+            done
+          }
+          wait_workload() {
+            for attempt in {1..80}; do
+              if workloads_match "$@"; then return; fi
+              sleep 1
+            done
+            echo "ztunnel workload state did not converge (expected presence $1)" >&2
+            return 1
+          }
+          capture_traffic() {
+            local expected=$1 pcap count capture
+            pcap=$(mktemp)
+            sudo timeout --signal=INT 12 tcpdump -n -i any -U -w - "dst host $server_ip and tcp dst port 15008" > "$pcap" &
+            capture=$!
+            sleep 1
+            for attempt in {1..3}; do
+              kubectl -n "$namespace" exec client -- wget -q -T 5 -O - "http://$server_ip:8080" | grep -qx review-ok
+            done
+            wait "$capture" || test "$?" = 124
+            count=$(sudo tcpdump -nr "$pcap" 2>/dev/null | wc -l)
+            echo "Cross-node HBONE packets: $count (expected $expected)"
+            if [[ $expected == present ]]; then test "$count" -gt 0; else test "$count" -eq 0; fi
+          }
+          
+          if [[ $CASE == spire ]]; then
+            wait_registration() {
+              local wanted=$1 rows
+              for attempt in {1..80}; do
+                if rows=$(kubectl -n cilium-spire exec spire-server-0 -c spire-server -- /opt/spire/bin/spire-server entry show \
+                  -socketPath /tmp/spire-server/private/api.sock -spiffeID "spiffe://spiffe.cilium/ns/$namespace/sa/shared"); then
+                  if [[ $(grep -c 'Entry ID' <<< "$rows" || true) == "$wanted" ]]; then return; fi
+                fi
+                sleep 1
+              done
+              echo "SPIRE registration did not reach expected count $wanted" >&2
+              return 1
+            }
+            kubectl -n "$namespace" label pod client server "$label=true"
+            wait_registration 1
+            wait_workload true "$client_uid"
+            wait_workload true "$server_uid"
+            kubectl -n "$namespace" label pod client "$label-"
+            wait_workload false "$client_uid"
+            # Preserve the shared registration across multiple post-removal reconciliations.
+            for sample in 1 2 3; do wait_registration 1; sleep 2; done
+            kubectl -n "$namespace" label pod server "$label-"
+            wait_workload false "$server_uid"
+            wait_registration 0
+            echo 'PASS: two opted-in Pods shared one SPIRE registration, which was removed only when the last Pod opted out.'
+            exit 0
+          fi
+          
+          if [[ $CASE == uid ]]; then
+            kubectl label namespace "$namespace" "$label=true"
+            wait_workload true "$client_uid"
+            wait_workload true "$server_uid"
+            capture_traffic present
+            if [[ $CES == true ]]; then
+              kubectl get ciliumendpointslices -o json | jq -r --arg ns "$namespace" '.items[] | select(.namespace == $ns) | .metadata.name' | xargs -r kubectl delete ciliumendpointslice --wait=true
+            else
+              kubectl -n "$namespace" delete ciliumendpoint client server --wait=true
+            fi
+            kubectl label namespace "$namespace" "$label-"
+            wait_workload false "$client_uid"
+            wait_workload false "$server_uid"
+            capture_traffic absent
+            echo 'PASS: namespace unenrollment withdrew both workload UIDs and stopped HBONE traffic.'
+            exit 0
+          fi
+          
+          wait_workload false "$client_uid"
+          wait_workload false "$server_uid"
+          kubectl -n "$namespace" label pod server "$label=true"
+          wait_workload true "$server_uid"
+          wait_workload false "$client_uid"
+          capture_traffic absent
+          kubectl -n "$namespace" label pod client "$label=true"
+          wait_workload true "$client_uid"
+          capture_traffic present
+          kubectl label namespace "$namespace" "$label=true"
+          kubectl -n "$namespace" label pod server "$label-"
+          wait_workload true "$server_uid"
+          capture_traffic present
+          kubectl label namespace "$namespace" "$label-"
+          wait_workload true "$client_uid"
+          wait_workload false "$server_uid"
+          capture_traffic absent
+          kubectl -n "$namespace" delete pod client --grace-period=0 --force --wait=true
+          make_pod client "${nodes[0]}" true
+          replacement_uid=$(read_pod client .metadata.uid)
+          test "$replacement_uid" != "$client_uid"
+          wait_workload true "$replacement_uid"
+          wait_workload false "$client_uid"
+          echo 'PASS: pod opt-in and withdrawal controlled HBONE, namespace overlap preserved enrollment, and name reuse replaced the old UID.'
+
+      - name: Collect cluster state on failure
+        if: failure()
+        run: |
+          kubectl get nodes,pods -A -o wide || true
+          kubectl -n kube-system get leases || true
+          kubectl -n kube-system logs -l k8s-app=cilium -c cilium-agent --tail=120 --prefix || true
+          kubectl -n kube-system logs -l app=ztunnel-cilium --tail=120 --prefix || true
+]
+            loadBalancerIPs: true
+          YAML
+
+          for i in "${!ips[@]}"; do
+            role=delete
+            if ((i == 16)); then role=control; fi
+            cat <<YAML
+          apiVersion: v1
+          kind: Service
+          metadata:
+            namespace: $namespace
+            name: bulk-$i
+            labels: {review: l2-bulk, l2-case: "$role"}
+            annotations: {lbipam.cilium.io/ips: "${ips[i]}"}
+          spec:
+            type: LoadBalancer
+            selector: {app: backend}
+            ports:
+              - port: 8080
+                targetPort: 8080
+          ---
+          YAML
+          done | kubectl apply -f -
+
+          arp_all() {
+            local expected=$1 count=$2 i result
+            local -a pids=()
+            for ((i = 0; i < count; i++)); do
+              docker exec "$probe" arping -f -c 1 -w 1 "${ips[i]}" > "$scratch/$i" 2>&1 &
+              pids+=("$!")
+            done
+            local matched=0
+            for i in "${!pids[@]}"; do
+              result=0
+              wait "${pids[i]}" || result=$?
+              if [[ $expected == reply && $result == 0 ]]; then
+                matched=$((matched + 1))
+              elif [[ $expected == withdrawn && $result == 1 ]] && grep -Eq 'Received 0 response' "$scratch/$i"; then
+                matched=$((matched + 1))
+              fi
+            done
+            [[ $matched == "$count" ]]
+          }
+
+          bulk_leases() {
+            kubectl -n kube-system get leases -o json | jq -c --arg prefix "cilium-l2announce-$namespace.bulk-" '[.items[] | select(.metadata.name | startswith($prefix)) | {name: .metadata.name, holder: (.spec.holderIdentity // "")}]'
+          }
+
+          waits_over_100ms() {
+            docker exec "$probe" wget -q -T 3 -O - "http://$announcer:9962/metrics" |
+              awk '/^cilium_k8s_client_rate_limiter_duration_seconds_count / {count=$2; have_count=1}
+                   /^cilium_k8s_client_rate_limiter_duration_seconds_bucket\{le="0.1"\} / {fast=$2; have_fast=1}
+                   END {if (!have_count || !have_fast) exit 1; print count-fast}'
+          }
+
+          kubectl -n "$namespace" wait svc -l review=l2-bulk --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' --timeout=150s
+          for ((attempt = 0; attempt < 100; attempt++)); do
+            if arp_all reply 17; then break; fi
+            sleep 1
+          done
+          arp_all reply 17 || { cat "$scratch"/*; exit 1; }
+          bulk_leases | jq -e --arg node "$announcer" 'length == 17 and all(.holder == $node)'
+          wait_before=$(waits_over_100ms)
+          kubectl -n "$namespace" delete svc -l 'review=l2-bulk,l2-case=delete' --wait=true --timeout=30s
+
+          # Sample the leases after the wire probes so a held Lease demonstrates overlap.
+          withdrawn=false
+          for ((attempt = 0; attempt < 15; attempt++)); do
+            if arp_all withdrawn 16; then
+              held=$(bulk_leases | jq '[.[] | select((.name | endswith(".bulk-16") | not) and .holder != "")] | length')
+              printf 'All 16 deleted Services stopped answering ARP with %s deleted-Service Leases still held.\n' "$held"
+              test "$held" -gt 0
+              withdrawn=true
+              break
+            fi
+          done
+          test "$withdrawn" = true || { cat "$scratch"/*; exit 1; }
+          docker exec "$probe" arping -f -c 1 -w 2 "${ips[16]}"
+
+          for ((attempt = 0; attempt < 90; attempt++)); do
+            if bulk_leases | jq -e --arg node "$announcer" 'length == 1 and .[0].holder == $node and (.[0].name | endswith(".bulk-16"))'; then
+              break
+            fi
+            sleep 2
+          done
+          bulk_leases | jq -e --arg node "$announcer" 'length == 1 and .[0].holder == $node and (.[0].name | endswith(".bulk-16"))'
+          arp_all withdrawn 16 || { cat "$scratch"/*; exit 1; }
+          docker exec "$probe" arping -f -c 1 -w 2 "${ips[16]}"
+          wait_after=$(waits_over_100ms)
+          test "$wait_after" -gt "$wait_before"
+          printf 'PASS: bulk withdrawal preceded Lease release or collection, the control Service stayed advertised, and client waits over 100 ms rose from %s to %s.\n' "$wait_before" "$wait_after"
 
       - name: Verify ztunnel datapath and workload state
         if: matrix.case != 'l2'
