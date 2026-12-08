@@ -1,185 +1,51 @@
-name: Cilium review kind datapath
+name: "Cilium #50338 L2 validation"
 
 on:
   push:
-    branches: [review/kind-datapath-50226-50288]
+    branches: [review/l2-50226-baseline-vs-pr]
+    paths: [.github/workflows/cilium-review-kind.yaml]
 
 permissions:
   contents: read
 
-concurrency:
-  group: review-kind-datapath-50226-50288
-  cancel-in-progress: true
-
 jobs:
-  datapath:
-    name: Kind ${{ matrix.case }} (CES ${{ matrix.ces }})
+  l2:
+    name: L2 (${{ matrix.version }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 48
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {case: l2, ces: 'false', ref: c430eece1f86f385b49dd684e6fe53cf1dc42232}
-          - {case: uid, ces: 'false', ref: 4bfb1bc32fc1010df5844ba569cdf718909f77a9}
-          - {case: uid, ces: 'true', ref: 4bfb1bc32fc1010df5844ba569cdf718909f77a9}
-          - {case: pod, ces: 'false', ref: c8388dbc13eff0204ae5fe11358574dc595c249a}
-          - {case: pod, ces: 'true', ref: c8388dbc13eff0204ae5fe11358574dc595c249a}
-          - {case: spire, ces: 'true', ref: c8388dbc13eff0204ae5fe11358574dc595c249a}
+          - version: upstream
+            ref: 8cce3eb193a813cd41d293acfea72993251068b3
+            tree: 9f1c8a7e00ce1518a8b56a9de2f0b9dc3c5e0840
+          - version: pr
+            ref: b9df7906ed38630528dad9b8dd8964304f01d2f6
+            tree: 205fed0e2342076e4a73b697d1add7bf1ad8f030
     env:
-      CASE: ${{ matrix.case }}
-      CES: ${{ matrix.ces }}
+      REVISION: ${{ matrix.version }}
+      EXPECTED_REF: ${{ matrix.ref }}
+      EXPECTED_TREE: ${{ matrix.tree }}
     steps:
+
       - name: Check out reviewed revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           ref: ${{ matrix.ref }}
           persist-credentials: false
 
-      - name: Apply and verify the tested Pod UID correction
-        if: matrix.case == 'pod' || matrix.case == 'spire'
+      - name: Verify the tested commit and tree
         shell: bash
         run: |
           set -euo pipefail
-          git apply --index <<'POD_PATCH'
-          diff --git a/pkg/ztunnel/table/enrolled_pods.go b/pkg/ztunnel/table/enrolled_pods.go
-          --- a/pkg/ztunnel/table/enrolled_pods.go
-          +++ b/pkg/ztunnel/table/enrolled_pods.go
-          @@ -4,6 +4,9 @@
-           package table
-           
-           import (
-          +	"iter"
-          +	"slices"
-          +
-           	"github.com/cilium/hive/job"
-           	"github.com/cilium/statedb"
-           	"github.com/cilium/statedb/index"
-          @@ -20,6 +23,14 @@
-           
-           type EnrolledPod struct {
-           	Namespace, Name, UID, ServiceAccount string
-          +}
-          +
-          +var enrolledPodNameIndex = statedb.Index[EnrolledPod, string]{
-          +	Name: "namespace-name",
-          +	FromObject: func(pod EnrolledPod) index.KeySet {
-          +		return index.NewKeySet(index.String(pod.Namespace + "/" + pod.Name))
-          +	},
-          +	FromKey: index.String,
-           }
-           
-           func (EnrolledPod) TableHeader() []string {
-          @@ -40,7 +51,7 @@
-           		},
-           		FromKey: index.String,
-           		Unique:  true,
-          -	})
-          +	}, enrolledPodNameIndex)
-           	if err != nil || !enabled || !cs.IsEnabled() {
-           		return pods, err
-           	}
-          @@ -54,15 +65,30 @@
-           		Table:         pods,
-           		ListerWatcher: watcher,
-           		MetricScope:   "Pod",
-          -		Transform: func(_ statedb.ReadTxn, obj any) (EnrolledPod, bool) {
-          +		TransformMany: func(txn statedb.ReadTxn, deleted bool, obj any) (iter.Seq[EnrolledPod], iter.Seq[EnrolledPod]) {
-           			pod, ok := obj.(*slimv1.Pod)
-          -			if !ok || pod.Spec.HostNetwork || pod.Labels["app"] == "ztunnel-cilium" {
-          -				return EnrolledPod{}, false
-          +			if !ok {
-          +				return nil, nil
-           			}
-          -			return EnrolledPod{
-          +			current := EnrolledPod{
-           				Namespace: pod.Namespace, Name: pod.Name, UID: string(pod.UID),
-           				ServiceAccount: pod.Spec.ServiceAccountName,
-          -			}, true
-          +			}
-          +			eligible := !deleted && !pod.Spec.HostNetwork && pod.Labels["app"] != "ztunnel-cilium"
-          +			// The reflector batches by namespace/name. A replacement can hide the
-          +			// old Pod's delete event, so remove obsolete UIDs for this name here.
-          +			previous := pods.List(txn, enrolledPodNameIndex.Query(pod.Namespace+"/"+pod.Name))
-          +			toDelete := func(yield func(EnrolledPod) bool) {
-          +				for old := range previous {
-          +					if (!eligible || old.UID != current.UID) && !yield(old) {
-          +						return
-          +					}
-          +				}
-          +			}
-          +			if !eligible {
-          +				return nil, toDelete
-          +			}
-          +			return slices.Values([]EnrolledPod{current}), toDelete
-           		},
-           	})
-           	return pods, err
-          diff --git a/Documentation/security/network/encryption-ztunnel.rst b/Documentation/security/network/encryption-ztunnel.rst
-          --- a/Documentation/security/network/encryption-ztunnel.rst
-          +++ b/Documentation/security/network/encryption-ztunnel.rst
-          @@ -88,9 +88,8 @@
-           Enrolling Namespaces
-           ====================
-           
-          -After enabling ztunnel in Cilium, you need to explicitly enroll namespaces to
-          -enable mTLS encryption for their workloads. This is done by applying a label
-          -to the namespace:
-          +After enabling ztunnel in Cilium, enroll workloads by labeling a namespace
-          +or individual pods. To enroll the entire namespace, label the namespace:
-           
-           .. code-block:: shell-session
-           
-          @@ -116,7 +115,7 @@
-           
-           When a namespace is enrolled:
-           
-          -* All existing pods in the namespace (except ztunnel pods themselves) are enrolled
-          +* All eligible existing pods in the namespace are enrolled
-           * Iptables rules are configured in each pod's network namespace for traffic redirection
-           * Pod metadata is sent to the ztunnel proxy via the ZDS protocol
-           * Future pods created in the namespace are automatically enrolled
-          @@ -127,11 +126,9 @@
-           
-               kubectl label namespace <namespace-name> io.cilium/mtls-enabled-
-           
-          -This will:
-          -
-          -#. Disenroll all pods in the namespace from ztunnel
-          -#. Remove the iptables rules from each pod's network namespace
-          -#. Notify ztunnel to stop processing traffic for those workloads
-          +Pods with their own enrollment label remain enrolled. For other pods, Cilium
-          +removes the redirection rules from their network namespaces and withdraws their
-          +workload information from ztunnel.
-           
-           Validate the Setup
-           ==================
-          @@ -218,10 +215,9 @@
-           |                  | Enrolled Pod            |           |
-           +------------------+-------------------------+-----------+
-           
-          -* **Enrolled Pod**: Cilium-managed K8s Pod running in a namespace enrolled in
-          -  ztunnel.
-          -* **Non-enrolled Pod**: Cilium-managed K8s Pod running in a namespace that is
-          -  not enrolled in ztunnel.
-          +* **Enrolled Pod**: An eligible Cilium-managed Pod with the enrollment label
-          +  on the Pod or its namespace.
-          +* **Non-enrolled Pod**: A Cilium-managed Pod without active ztunnel enrollment.
-           * **Node**: K8s host running Cilium, or Pod running in the host network
-             namespace. Nodes cannot be enrolled in ztunnel.
-           * **local** / **remote**: The destination runs on the same node as the origin
-          @@ -230,8 +226,7 @@
-           Limitations
-           ===========
-           
-          -* The ztunnel integration currently only supports enrollment via namespace
-          -  labels. Pod-level enrollment is not supported.
-          +* Host-network Pods and the ztunnel Pods themselves are excluded from enrollment.
-           
-           * Only TCP traffic is currently supported for mTLS encryption. UDP and other
-             protocols are not redirected to ztunnel.
-          POD_PATCH
-          test "$(git write-tree)" = 032d0b20f0d192f7f66db5f017c142a3a38210b2
+          commit=$(git rev-parse HEAD)
+          tree=$(git rev-parse 'HEAD^{tree}')
+          test "$commit" = "$EXPECTED_REF"
+          test "$tree" = "$EXPECTED_TREE"
+          printf 'Revision: %s\nCommit: %s\nTree: %s\n' "$REVISION" "$commit" "$tree" | tee -a "$GITHUB_STEP_SUMMARY"
+          git status --porcelain
+          test -z "$(git status --porcelain)"
 
       - name: Prepare kind configuration
         shell: bash
@@ -218,10 +84,6 @@ jobs:
         run: |
           kind load docker-image --name review review.local/cilium/cilium:datapath review.local/cilium/operator-generic:datapath
 
-      - name: Generate ztunnel bootstrap certificates
-        if: matrix.case != 'l2'
-        uses: ./.github/actions/ztunnel-certs
-
       - name: Install reviewed Cilium on kind
         shell: bash
         run: |
@@ -239,38 +101,24 @@ jobs:
             --set routingMode=native
             --set autoDirectNodeRoutes=true
             --set ipv4NativeRoutingCIDR=10.244.0.0/16
-            --set ciliumEndpointSlice.enabled="$CES"
+            --set ciliumEndpointSlice.enabled=false
+            --set l2announcements.enabled=true
+            --set devices=eth0
+            --set k8sClientRateLimit.qps=2
+            --set k8sClientRateLimit.burst=3
+            --set l2announcements.leaseDuration=75s
+            --set l2announcements.leaseRenewDeadline=35s
+            --set l2announcements.leaseRetryPeriod=12s
+            --set prometheus.enabled=true
           )
-          if [[ $CASE == l2 ]]; then
-            flags+=(--set l2announcements.enabled=true --set devices=eth0
-              --set k8sClientRateLimit.qps=2 --set k8sClientRateLimit.burst=3
-              --set l2announcements.leaseDuration=75s --set l2announcements.leaseRenewDeadline=35s
-              --set l2announcements.leaseRetryPeriod=12s --set prometheus.enabled=true)
-          else
-            flags+=(--set encryption.enabled=true --set encryption.type=ztunnel)
-          fi
-          if [[ $CASE == spire ]]; then
-            flags+=(--set encryption.ztunnel.ca.type=spire
-              --set encryption.ztunnel.spire.install.server.dataStorage.storageClass=standard)
-          fi
           helm upgrade --install cilium ./install/kubernetes/cilium -n kube-system "${flags[@]}"
           kubectl -n kube-system rollout status ds/cilium --timeout=6m
           kubectl -n kube-system rollout status deployment/cilium-operator --timeout=5m
-          if [[ $CASE != l2 ]]; then
-            kubectl -n kube-system rollout status ds/ztunnel-cilium --timeout=5m
-          fi
-          if [[ $CASE == spire ]]; then
-            if ! kubectl -n cilium-spire rollout status sts/spire-server --timeout=5m; then
-              kubectl get storageclass
-              kubectl -n cilium-spire get pvc,pods -o wide
-              kubectl -n cilium-spire describe pod spire-server-0
-              kubectl -n cilium-spire logs spire-server-0 --all-containers --tail=100 || true
-              exit 1
-            fi
-          fi
+          kubectl get nodes
+          kubectl -n kube-system get pods -l k8s-app=cilium \
+            -o custom-columns=NAME:.metadata.name,IMAGE-ID:.status.containerStatuses[0].imageID
 
       - name: Verify L2 announcements on the wire
-        if: matrix.case == 'l2'
         shell: bash
         run: |
           set -euo pipefail
@@ -356,8 +204,47 @@ jobs:
           echo 'LoadBalancer IP kept answering ARP after deletion' >&2
           exit 1
 
+      - name: Check held Lease garbage collection
+        shell: bash
+        run: |
+          set -euo pipefail
+          kubectl create namespace l2-gc-review
+          kubectl -n l2-gc-review create service clusterip existing --tcp=80:8080
+          fresh=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
+          expired=$(date -u -d '10 minutes ago' +%Y-%m-%dT%H:%M:%S.000000Z)
+          create_lease() {
+            cat <<YAML | kubectl create -f -
+          apiVersion: coordination.k8s.io/v1
+          kind: Lease
+          metadata:
+            namespace: kube-system
+            name: cilium-l2announce-l2-gc-review.$1
+          spec:
+            holderIdentity: l2-validation-fixture
+            leaseDurationSeconds: $2
+            renewTime: "$3"
+          YAML
+          }
+          create_lease missing-expired 30 "$expired"
+          create_lease missing-unexpired 600 "$fresh"
+          create_lease existing 30 "$expired"
+
+          orphan=lease/cilium-l2announce-l2-gc-review.missing-expired
+          if kubectl -n kube-system wait --for=delete "$orphan" --timeout=135s; then
+            observed=removed
+          else
+            current=$(kubectl -n kube-system get "$orphan" --ignore-not-found -o name)
+            observed=removed
+            if [[ -n $current ]]; then observed=retained; fi
+          fi
+          for control in missing-unexpired existing; do
+            kubectl -n kube-system get "lease/cilium-l2announce-l2-gc-review.$control" \
+              -o jsonpath='{.spec.holderIdentity}' | grep -Fxq l2-validation-fixture
+          done
+          printf 'Expired held orphan Lease: %s within 135s. Both control Leases were retained.\n' "$observed" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ $REVISION == pr ]]; then test "$observed" = removed; fi
+
       - name: Verify bulk L2 deletion with client-side API throttling
-        if: matrix.case == 'l2'
         shell: bash
         run: |
           set -euo pipefail
@@ -460,16 +347,16 @@ jobs:
 
           # Sample the leases after the wire probes so a held Lease demonstrates overlap.
           withdrawn=false
+          held=0
           for ((attempt = 0; attempt < 15; attempt++)); do
             if arp_all withdrawn 16; then
               held=$(bulk_leases | jq '[.[] | select((.name | endswith(".bulk-16") | not) and .holder != "")] | length')
               printf 'All 16 deleted Services stopped answering ARP with %s deleted-Service Leases still held.\n' "$held"
-              test "$held" -gt 0
               withdrawn=true
               break
             fi
           done
-          test "$withdrawn" = true || { cat "$scratch"/*; exit 1; }
+          printf "Bulk withdrawal within 15 probe rounds: %s. Held Leases at withdrawal: %s.\n" "$withdrawn" "$held" | tee -a "$GITHUB_STEP_SUMMARY"
           docker exec "$probe" arping -f -c 1 -w 2 "${ips[16]}"
 
           for ((attempt = 0; attempt < 120; attempt++)); do
@@ -483,153 +370,10 @@ jobs:
           docker exec "$probe" arping -f -c 1 -w 2 "${ips[16]}"
           wait_after=$(waits_over_100ms)
           test "$wait_after" -gt "$wait_before"
-          printf 'PASS: bulk withdrawal preceded Lease release or collection, the control Service stayed advertised, and client waits over 100 ms rose from %s to %s.\n' "$wait_before" "$wait_after"
-
-      - name: Verify ztunnel datapath and workload state
-        if: matrix.case != 'l2'
-        shell: bash
-        run: |
-          set -euo pipefail
-          namespace=ztunnel-review
-          label=io.cilium/mtls-enabled
-          kubectl create namespace "$namespace"
-          kubectl -n "$namespace" create serviceaccount shared
-          mapfile -t nodes < <(kubectl get nodes -o json | jq -r '.items[].metadata.name | select(endswith("worker") or endswith("worker2"))' | sort)
-          test "${#nodes[@]}" = 2
-          make_pod() {
-            local name=$1 node=$2 opted_in=${3:-false}
-            cat <<YAML | kubectl apply -f -
-          apiVersion: v1
-          kind: Pod
-          metadata:
-            name: $name
-            namespace: $namespace
-            labels: {io.cilium/mtls-enabled: '$opted_in'}
-          spec:
-            nodeName: $node
-            serviceAccountName: shared
-            containers:
-              - name: test
-                image: busybox:1.37
-                command: [sh, -ec, 'mkdir -p /tmp/www; echo review-ok >/tmp/www/index.html; exec httpd -f -p 8080 -h /tmp/www']
-                readinessProbe:
-                  tcpSocket: {port: 8080}
-          YAML
-          }
-          make_pod client "${nodes[0]}"
-          make_pod server "${nodes[1]}"
-          kubectl -n "$namespace" wait --for=condition=Ready pod/client pod/server --timeout=180s
-          read_pod() { kubectl -n "$namespace" get pod "$1" -o "jsonpath={$2}"; }
-          client_uid=$(read_pod client .metadata.uid)
-          server_uid=$(read_pod server .metadata.uid)
-          server_ip=$(read_pod server .status.podIP)
-          
-          # Read the actual workloads advertised to each node's ztunnel from its admin API.
-          docker pull curlimages/curl:8.17.0
-          dump() {
-            docker run --rm --network "container:$1" curlimages/curl:8.17.0 \
-              --fail --silent --max-time 3 http://127.0.0.1:15000/config_dump
-          }
-          workloads_match() {
-            local expected=$1 uid=$2 node state
-            for node in "${nodes[@]}"; do
-              state=$(dump "$node") || return 1
-              jq -e --arg uid "$uid" --argjson e "$expected" '(.workloads | any(.uid == $uid)) == $e' >/dev/null <<< "$state" || return 1
-            done
-          }
-          wait_workload() {
-            for attempt in {1..80}; do
-              if workloads_match "$@"; then return; fi
-              sleep 1
-            done
-            echo "ztunnel workload state did not converge (expected presence $1)" >&2
-            return 1
-          }
-          capture_traffic() {
-            local expected=$1 pcap count capture
-            pcap=$(mktemp)
-            sudo timeout --signal=INT 12 tcpdump -n -i any -U -w - "dst host $server_ip and tcp dst port 15008" > "$pcap" &
-            capture=$!
-            sleep 1
-            for attempt in {1..3}; do
-              kubectl -n "$namespace" exec client -- wget -q -T 5 -O - "http://$server_ip:8080" | grep -qx review-ok
-            done
-            wait "$capture" || test "$?" = 124
-            count=$(sudo tcpdump -nr "$pcap" 2>/dev/null | wc -l)
-            echo "Cross-node HBONE packets: $count (expected $expected)"
-            if [[ $expected == present ]]; then test "$count" -gt 0; else test "$count" -eq 0; fi
-          }
-          
-          if [[ $CASE == spire ]]; then
-            wait_registration() {
-              local wanted=$1 rows
-              for attempt in {1..80}; do
-                if rows=$(kubectl -n cilium-spire exec spire-server-0 -c spire-server -- /opt/spire/bin/spire-server entry show \
-                  -socketPath /tmp/spire-server/private/api.sock -spiffeID "spiffe://spiffe.cilium/ns/$namespace/sa/shared"); then
-                  if [[ $(grep -c 'Entry ID' <<< "$rows" || true) == "$wanted" ]]; then return; fi
-                fi
-                sleep 1
-              done
-              echo "SPIRE registration did not reach expected count $wanted" >&2
-              return 1
-            }
-            kubectl -n "$namespace" label pod client server "$label=true"
-            wait_registration 1
-            wait_workload true "$client_uid"
-            wait_workload true "$server_uid"
-            kubectl -n "$namespace" label pod client "$label-"
-            wait_workload false "$client_uid"
-            # Preserve the shared registration across multiple post-removal reconciliations.
-            for sample in 1 2 3; do wait_registration 1; sleep 2; done
-            kubectl -n "$namespace" label pod server "$label-"
-            wait_workload false "$server_uid"
-            wait_registration 0
-            echo 'PASS: two opted-in Pods shared one SPIRE registration, which was removed only when the last Pod opted out.'
-            exit 0
+          printf 'Bulk cleanup completed, the control stayed advertised, and client waits over 100 ms rose from %s to %s.\n' "$wait_before" "$wait_after" | tee -a "$GITHUB_STEP_SUMMARY"
+          if [[ $REVISION == pr ]]; then
+            test "$withdrawn" = true && test "$held" -gt 0
           fi
-          
-          if [[ $CASE == uid ]]; then
-            kubectl label namespace "$namespace" "$label=true"
-            wait_workload true "$client_uid"
-            wait_workload true "$server_uid"
-            capture_traffic present
-            if [[ $CES == true ]]; then
-              kubectl get ciliumendpointslices -o json | jq -r --arg ns "$namespace" '.items[] | select(.namespace == $ns) | .metadata.name' | xargs -r kubectl delete ciliumendpointslice --wait=true
-            else
-              kubectl -n "$namespace" delete ciliumendpoint client server --wait=true
-            fi
-            kubectl label namespace "$namespace" "$label-"
-            wait_workload false "$client_uid"
-            wait_workload false "$server_uid"
-            capture_traffic absent
-            echo 'PASS: namespace unenrollment withdrew both workload UIDs and stopped HBONE traffic.'
-            exit 0
-          fi
-          
-          wait_workload false "$client_uid"
-          wait_workload false "$server_uid"
-          kubectl -n "$namespace" label pod server "$label=true"
-          wait_workload true "$server_uid"
-          wait_workload false "$client_uid"
-          capture_traffic absent
-          kubectl -n "$namespace" label pod client "$label=true"
-          wait_workload true "$client_uid"
-          capture_traffic present
-          kubectl label namespace "$namespace" "$label=true"
-          kubectl -n "$namespace" label pod server "$label-"
-          wait_workload true "$server_uid"
-          capture_traffic present
-          kubectl label namespace "$namespace" "$label-"
-          wait_workload true "$client_uid"
-          wait_workload false "$server_uid"
-          capture_traffic absent
-          kubectl -n "$namespace" delete pod client --grace-period=0 --force --wait=true
-          make_pod client "${nodes[0]}" true
-          replacement_uid=$(read_pod client .metadata.uid)
-          test "$replacement_uid" != "$client_uid"
-          wait_workload true "$replacement_uid"
-          wait_workload false "$client_uid"
-          echo 'PASS: pod opt-in and withdrawal controlled HBONE, namespace overlap preserved enrollment, and name reuse replaced the old UID.'
 
       - name: Collect cluster state on failure
         if: failure()
@@ -637,4 +381,3 @@ jobs:
           kubectl get nodes,pods -A -o wide || true
           kubectl -n kube-system get leases || true
           kubectl -n kube-system logs -l k8s-app=cilium -c cilium-agent --tail=120 --prefix || true
-          kubectl -n kube-system logs -l app=ztunnel-cilium --tail=120 --prefix || true
