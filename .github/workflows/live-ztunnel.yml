@@ -1,0 +1,251 @@
+# This file was not reviewed by a human before submission
+name: Live ztunnel checks on the rebased stack
+on:
+  push:
+    branches: [validation/ztunnel-c654121f]
+    paths: [.github/workflows/live-ztunnel.yml]
+permissions:
+  contents: read
+env:
+  BASE: c654121f77d16598b823da51910ba7219ab9a1de
+  OLD_BASE: 8cce3eb193a813cd41d293acfea72993251068b3
+  UID_FIX: 77991ad608a8f9ed172ce60d1d1ef1bd43d3f526
+  POD_FIX: cd94854c07b77329a679471e64fce196b5567a1d
+jobs:
+  kind:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {case: uid, ces: 'false'}
+          - {case: uid, ces: 'true'}
+          - {case: pod, ces: 'true'}
+    env:
+      CASE: ${{ matrix.case }}
+      CES: ${{ matrix.ces }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cd94854c07b77329a679471e64fce196b5567a1d
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Replay the original two commits and check patch equivalence
+        id: replay
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$UID_FIX"
+          test "$(git rev-parse HEAD^^)" = "$OLD_BASE"
+          git fetch --no-tags --depth=1 https://github.com/cilium/cilium.git "$BASE"
+          git switch --detach "$BASE"
+          git config user.name "$(git show -s --format=%an "$POD_FIX")"
+          git config user.email "$(git show -s --format=%ae "$POD_FIX")"
+          for original in "$UID_FIX" "$POD_FIX"; do
+            git cherry-pick "$original"
+            git diff --check HEAD^ HEAD
+            git show -s --format=%B HEAD | grep -q '^Signed-off-by:'
+            test "$(git show "$original" | git patch-id --stable | cut -d' ' -f1)" = "$(git show HEAD | git patch-id --stable | cut -d' ' -f1)"
+          done
+          echo "first=$(git rev-parse HEAD^^{tree})" >> "$GITHUB_OUTPUT"
+          echo "second=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+      - name: Select the rebased draft and record its tree
+        run: |
+          if [[ $CASE == uid ]]; then git switch --detach HEAD^; fi
+          git rev-parse HEAD^{tree}
+      - name: Prepare kind configuration
+        shell: bash
+        run: |
+          cat > /tmp/review-kind.yaml <<'YAML'
+          kind: Cluster
+          apiVersion: kind.x-k8s.io/v1alpha4
+          networking:
+            disableDefaultCNI: true
+            kubeProxyMode: none
+          nodes:
+            - role: control-plane
+            - role: worker
+            - role: worker
+          YAML
+          command -v tcpdump || (sudo apt-get update && sudo apt-get install -y tcpdump)
+
+      - name: Build Cilium images locally
+        shell: bash
+        run: |
+          set -euo pipefail
+          make DOCKER_DEV_ACCOUNT=review.local/cilium DOCKER_IMAGE_TAG=datapath DOCKER_FLAGS=--load             docker-cilium-image docker-operator-generic-image
+          docker image inspect review.local/cilium/cilium:datapath review.local/cilium/operator-generic:datapath >/dev/null
+
+      - name: Create the isolated kind cluster
+        uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: review
+          version: v0.33.0
+          kubectl_version: v1.37.0
+          node_image: docker.io/kindest/node:v1.37.0@sha256:a1ed56cfb0e7b93589bdf97c8cd566405a265939e3620fc4f5de89adff580ae5
+          config: /tmp/review-kind.yaml
+          wait: 0
+
+      - name: Load Cilium images
+        run: |
+          kind load docker-image --name review review.local/cilium/cilium:datapath review.local/cilium/operator-generic:datapath
+
+      - name: Generate ztunnel bootstrap certificates
+        if: matrix.case != 'l2'
+        uses: ./.github/actions/ztunnel-certs
+
+      - name: Install reviewed Cilium on kind
+        shell: bash
+        run: |
+          set -euo pipefail
+          flags=(
+            --set image.override=review.local/cilium/cilium:datapath
+            --set image.pullPolicy=IfNotPresent
+            --set operator.image.override=review.local/cilium/operator-generic:datapath
+            --set operator.image.pullPolicy=IfNotPresent
+            --set operator.replicas=1
+            --set kubeProxyReplacement=true
+            --set k8sServiceHost=review-control-plane
+            --set k8sServicePort=6443
+            --set ipam.mode=kubernetes
+            --set routingMode=native
+            --set autoDirectNodeRoutes=true
+            --set ipv4NativeRoutingCIDR=10.244.0.0/16
+            --set ciliumEndpointSlice.enabled="$CES"
+          )
+          flags+=(--set encryption.enabled=true --set encryption.type=ztunnel)
+          helm upgrade --install cilium ./install/kubernetes/cilium -n kube-system "${flags[@]}"
+          kubectl -n kube-system rollout status ds/cilium --timeout=6m
+          kubectl -n kube-system rollout status deployment/cilium-operator --timeout=5m
+          if [[ $CASE != l2 ]]; then
+            kubectl -n kube-system rollout status ds/ztunnel-cilium --timeout=5m
+          fi
+      - name: Verify ztunnel datapath and workload state
+        if: matrix.case != 'l2'
+        shell: bash
+        run: |
+          set -euo pipefail
+          namespace=ztunnel-review
+          label=io.cilium/mtls-enabled
+          kubectl create namespace "$namespace"
+          kubectl -n "$namespace" create serviceaccount shared
+          mapfile -t nodes < <(kubectl get nodes -o json | jq -r '.items[].metadata.name | select(endswith("worker") or endswith("worker2"))' | sort)
+          test "${#nodes[@]}" = 2
+          make_pod() {
+            local name=$1 node=$2 opted_in=${3:-false}
+            cat <<YAML | kubectl apply -f -
+          apiVersion: v1
+          kind: Pod
+          metadata:
+            name: $name
+            namespace: $namespace
+            labels: {io.cilium/mtls-enabled: '$opted_in'}
+          spec:
+            nodeName: $node
+            serviceAccountName: shared
+            containers:
+              - name: test
+                image: busybox:1.37
+                command: [sh, -ec, 'mkdir -p /tmp/www; echo review-ok >/tmp/www/index.html; exec httpd -f -p 8080 -h /tmp/www']
+                readinessProbe:
+                  tcpSocket: {port: 8080}
+          YAML
+          }
+          make_pod client "${nodes[0]}"
+          make_pod server "${nodes[1]}"
+          kubectl -n "$namespace" wait --for=condition=Ready pod/client pod/server --timeout=180s
+          read_pod() { kubectl -n "$namespace" get pod "$1" -o "jsonpath={$2}"; }
+          client_uid=$(read_pod client .metadata.uid)
+          server_uid=$(read_pod server .metadata.uid)
+          server_ip=$(read_pod server .status.podIP)
+
+          # Read the actual workloads advertised to each node's ztunnel from its admin API.
+          docker pull curlimages/curl:8.17.0
+          dump() {
+            docker run --rm --network "container:$1" curlimages/curl:8.17.0 \
+              --fail --silent --max-time 3 http://127.0.0.1:15000/config_dump
+          }
+          workloads_match() {
+            local expected=$1 uid=$2 node state
+            for node in "${nodes[@]}"; do
+              state=$(dump "$node") || return 1
+              jq -e --arg uid "$uid" --argjson e "$expected" '(.workloads | any(.uid == $uid)) == $e' >/dev/null <<< "$state" || return 1
+            done
+          }
+          wait_workload() {
+            for attempt in {1..80}; do
+              if workloads_match "$@"; then return; fi
+              sleep 1
+            done
+            echo "ztunnel workload state did not converge (expected presence $1)" >&2
+            return 1
+          }
+          capture_traffic() {
+            local expected=$1 pcap count capture
+            pcap=$(mktemp)
+            sudo timeout --signal=INT 12 tcpdump -n -i any -U -w - "dst host $server_ip and tcp dst port 15008" > "$pcap" &
+            capture=$!
+            sleep 1
+            for attempt in {1..3}; do
+              kubectl -n "$namespace" exec client -- wget -q -T 5 -O - "http://$server_ip:8080" | grep -qx review-ok
+            done
+            local rc=0
+            wait "$capture" || rc=$?
+            case "$rc" in 0|124|130) ;; *) echo "tcpdump exited $rc"; return 1 ;; esac
+            test -s "$pcap"
+            count=$(tcpdump -nr - < "$pcap" | wc -l)
+            echo "Cross-node HBONE packets: $count (expected $expected)"
+            if [[ $expected == present ]]; then test "$count" -gt 0; else test "$count" -eq 0; fi
+          }
+
+          if [[ $CASE == uid ]]; then
+            kubectl label namespace "$namespace" "$label=true"
+            wait_workload true "$client_uid"
+            wait_workload true "$server_uid"
+            capture_traffic present
+            if [[ $CES == true ]]; then
+              kubectl get ciliumendpointslices -o json | jq -r --arg ns "$namespace" '.items[] | select(.namespace == $ns) | .metadata.name' | xargs -r kubectl delete ciliumendpointslice --wait=true
+            else
+              kubectl -n "$namespace" delete ciliumendpoint client server --wait=true
+            fi
+            kubectl label namespace "$namespace" "$label-"
+            wait_workload false "$client_uid"
+            wait_workload false "$server_uid"
+            capture_traffic absent
+            echo 'PASS: namespace unenrollment withdrew both workload UIDs and stopped HBONE traffic.'
+            exit 0
+          fi
+
+          wait_workload false "$client_uid"
+          wait_workload false "$server_uid"
+          kubectl -n "$namespace" label pod server "$label=true" --overwrite
+          wait_workload true "$server_uid"
+          wait_workload false "$client_uid"
+          capture_traffic absent
+          kubectl -n "$namespace" label pod client "$label=true" --overwrite
+          wait_workload true "$client_uid"
+          capture_traffic present
+          kubectl label namespace "$namespace" "$label=true"
+          kubectl -n "$namespace" label pod server "$label-"
+          wait_workload true "$server_uid"
+          capture_traffic present
+          kubectl label namespace "$namespace" "$label-"
+          wait_workload true "$client_uid"
+          wait_workload false "$server_uid"
+          capture_traffic absent
+          kubectl -n "$namespace" delete pod client --grace-period=0 --force --wait=true
+          make_pod client "${nodes[0]}" true
+          kubectl -n "$namespace" wait --for=condition=Ready pod/client --timeout=180s
+          replacement_uid=$(read_pod client .metadata.uid)
+          test "$replacement_uid" != "$client_uid"
+          wait_workload true "$replacement_uid"
+          wait_workload false "$client_uid"
+          echo 'PASS: pod opt-in and withdrawal controlled HBONE, namespace overlap preserved enrollment, and name reuse replaced the old UID.'
+
+      - name: Collect cluster state on failure
+        if: failure()
+        run: |
+          kubectl get nodes,pods -A -o wide || true
+          kubectl -n kube-system get leases || true
+          kubectl -n kube-system logs -l k8s-app=cilium -c cilium-agent --tail=120 --prefix || true
+          kubectl -n kube-system logs -l app=ztunnel-cilium --tail=120 --prefix || true
