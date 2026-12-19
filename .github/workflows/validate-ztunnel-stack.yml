@@ -1,0 +1,95 @@
+# This file was not reviewed by a human before submission
+name: Validate ztunnel stack on upstream main
+on:
+  push:
+    branches: [validation/ztunnel-c654121f]
+    paths: [.github/workflows/validate-ztunnel-stack.yml]
+permissions:
+  contents: read
+env:
+  BASE: c654121f77d16598b823da51910ba7219ab9a1de
+  OLD_BASE: 8cce3eb193a813cd41d293acfea72993251068b3
+  UID_FIX: 77991ad608a8f9ed172ce60d1d1ef1bd43d3f526
+  POD_FIX: cd94854c07b77329a679471e64fce196b5567a1d
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    outputs:
+      first: ${{ steps.replay.outputs.first }}
+      second: ${{ steps.replay.outputs.second }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cd94854c07b77329a679471e64fce196b5567a1d
+          fetch-depth: 3
+          persist-credentials: false
+      - name: Replay the original two commits and check patch equivalence
+        id: replay
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$UID_FIX"
+          test "$(git rev-parse HEAD^^)" = "$OLD_BASE"
+          git fetch --no-tags --depth=1 https://github.com/cilium/cilium.git "$BASE"
+          git switch --detach "$BASE"
+          git config user.name "$(git show -s --format=%an "$POD_FIX")"
+          git config user.email "$(git show -s --format=%ae "$POD_FIX")"
+          for original in "$UID_FIX" "$POD_FIX"; do
+            git cherry-pick "$original"
+            git diff --check HEAD^ HEAD
+            git show -s --format=%B HEAD | grep -q '^Signed-off-by:'
+            test "$(git show "$original" | git patch-id --stable | cut -d' ' -f1)" = "$(git show HEAD | git patch-id --stable | cut -d' ' -f1)"
+          done
+          echo "first=$(git rev-parse HEAD^^{tree})" >> "$GITHUB_OUTPUT"
+          echo "second=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+      - uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16
+        with:
+          go-version-file: go.mod
+          cache: false
+      - name: Test PR 50339 alone
+        run: |
+          git switch --detach HEAD^
+          go test -count=1 -p 3 -mod=vendor ./pkg/ztunnel/...
+      - name: Test PR 50341 on top of PR 50339
+        run: |
+          git switch --detach @{-1}
+          test "$(git rev-parse HEAD^{tree})" = "${{ steps.replay.outputs.second }}"
+          go test -count=1 -p 3 -mod=vendor ./pkg/ztunnel/... ./operator/pkg/ztunnel/...
+  publish:
+    needs: test
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: cd94854c07b77329a679471e64fce196b5567a1d
+          fetch-depth: 3
+          persist-credentials: true
+      - name: Replay the original two commits and check patch equivalence
+        id: replay
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^)" = "$UID_FIX"
+          test "$(git rev-parse HEAD^^)" = "$OLD_BASE"
+          git fetch --no-tags --depth=1 https://github.com/cilium/cilium.git "$BASE"
+          git switch --detach "$BASE"
+          git config user.name "$(git show -s --format=%an "$POD_FIX")"
+          git config user.email "$(git show -s --format=%ae "$POD_FIX")"
+          for original in "$UID_FIX" "$POD_FIX"; do
+            git cherry-pick "$original"
+            git diff --check HEAD^ HEAD
+            git show -s --format=%B HEAD | grep -q '^Signed-off-by:'
+            test "$(git show "$original" | git patch-id --stable | cut -d' ' -f1)" = "$(git show HEAD | git patch-id --stable | cut -d' ' -f1)"
+          done
+          echo "first=$(git rev-parse HEAD^^{tree})" >> "$GITHUB_OUTPUT"
+          echo "second=$(git rev-parse HEAD^{tree})" >> "$GITHUB_OUTPUT"
+      - name: Update both draft branches only if the trees and previous tips match
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD^^{tree})" = "${{ needs.test.outputs.first }}"
+          test "$(git rev-parse HEAD^{tree})" = "${{ needs.test.outputs.second }}"
+          first=refs/heads/review/ztunnel-workload-uid-50288
+          second=refs/heads/review/ztunnel-pod-enrollment-50288
+          git push --atomic --force-with-lease="$first:$UID_FIX" --force-with-lease="$second:$POD_FIX" origin "HEAD^:$first" "HEAD:$second"
