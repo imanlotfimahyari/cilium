@@ -1,8 +1,8 @@
-name: "Cilium #50338 L2 validation"
+name: "L2 first ARP after deleting 12 of 52 Services"
 
 on:
   push:
-    branches: [review/l2-50226-baseline-vs-pr]
+    branches: [validation/l2-first-arp-50226]
     paths: [.github/workflows/cilium-review-kind.yaml]
 
 permissions:
@@ -12,7 +12,7 @@ jobs:
   l2:
     name: L2 (${{ matrix.version }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
@@ -104,11 +104,11 @@ jobs:
             --set ciliumEndpointSlice.enabled=false
             --set l2announcements.enabled=true
             --set devices=eth0
-            --set k8sClientRateLimit.qps=2
-            --set k8sClientRateLimit.burst=3
-            --set l2announcements.leaseDuration=75s
-            --set l2announcements.leaseRenewDeadline=35s
-            --set l2announcements.leaseRetryPeriod=12s
+            --set k8sClientRateLimit.qps=10
+            --set k8sClientRateLimit.burst=20
+            --set l2announcements.leaseDuration=15s
+            --set l2announcements.leaseRenewDeadline=5s
+            --set l2announcements.leaseRetryPeriod=2s
             --set prometheus.enabled=true
           )
           helm upgrade --install cilium ./install/kubernetes/cilium -n kube-system "${flags[@]}"
@@ -118,263 +118,94 @@ jobs:
           kubectl -n kube-system get pods -l k8s-app=cilium \
             -o custom-columns=NAME:.metadata.name,IMAGE-ID:.status.containerStatuses[0].imageID
 
-      - name: Verify L2 announcements on the wire
+      - name: Time the first reply to a new Service after bulk deletion
         shell: bash
         run: |
           set -euo pipefail
-          cluster=review
-          docker pull busybox:1.37
-          pool=$(docker network inspect kind --format '{{json .IPAM.Config}}' | python3 -c 'import ipaddress,json,sys; net=next(ipaddress.ip_network(x["Subnet"]) for x in json.load(sys.stdin) if ":" not in x["Subnet"]); print(net[-20])')
-          cat <<YAML | kubectl apply -f -
-          apiVersion: cilium.io/v2
-          kind: CiliumLoadBalancerIPPool
-          metadata:
-            name: review
-          spec:
-            blocks:
-              - start: "$pool"
-                stop: "$pool"
-          ---
-          apiVersion: cilium.io/v2alpha1
-          kind: CiliumL2AnnouncementPolicy
-          metadata:
-            name: review
-          spec:
-            serviceSelector:
-              matchLabels:
-                review: l2
-            interfaces:
-              - '^eth0$'
-            loadBalancerIPs: true
-          YAML
-          kubectl create namespace l2-review
-          kubectl -n l2-review create deployment backend --image=busybox:1.37 -- /bin/httpd -f -p 8080
-          kubectl -n l2-review rollout status deployment/backend --timeout=120s
-          create_service() {
-            cat <<EOF | kubectl apply -f -
-          apiVersion: v1
-          kind: Service
-          metadata:
-            name: review
-            namespace: l2-review
-            labels: {review: l2}
-            annotations: {lbipam.cilium.io/ips: "$pool"}
-          spec:
-            type: LoadBalancer
-            selector: {app: backend}
-            ports:
-              - port: 8080
-                targetPort: 8080
-          EOF
-          }
-          arp_probe() {
-            docker run --rm --network kind --cap-add NET_RAW busybox:1.37 arping -f -c 1 -w 2 "$pool"
-          }
-          wait_for_arp() {
-            for attempt in {1..45}; do
-              if arp_probe; then return; fi
-              sleep 1
-            done
-            echo 'LoadBalancer IP failed to answer ARP' >&2
-            return 1
-          }
-          create_service
-          kubectl -n l2-review wait svc/review --for=jsonpath='{.status.loadBalancer.ingress[0].ip}'="$pool" --timeout=90s
-          wait_for_arp
-          old_uid=$(kubectl -n l2-review get svc review -o jsonpath='{.metadata.uid}')
-          kubectl -n l2-review delete svc review --wait=true
-          create_service
-          new_uid=$(kubectl -n l2-review get svc review -o jsonpath='{.metadata.uid}')
-          test "$old_uid" != "$new_uid"
-          kubectl -n l2-review wait svc/review --for=jsonpath='{.status.loadBalancer.ingress[0].ip}'="$pool" --timeout=90s
-          wait_for_arp
-          kubectl -n l2-review delete svc review --wait=true
-          for attempt in {1..25}; do
-            if ! arp_probe; then
-              for repeat in 1 2 3; do
-                if arp_probe; then
-                  echo 'Unexpected ARP reply after withdrawal' >&2
-                  exit 1
-                fi
-              done
-              echo 'PASS: ARP responded before and after same-name recreation and was withdrawn after deletion.'
-              exit 0
-            fi
-          done
-          echo 'LoadBalancer IP kept answering ARP after deletion' >&2
-          exit 1
+          python3 -u - <<'PY'
+          import concurrent.futures as cf
+          import ipaddress, json, os, subprocess as sp, time
 
-      - name: Check held Lease garbage collection
-        shell: bash
-        run: |
-          set -euo pipefail
-          kubectl create namespace l2-gc-review
-          kubectl -n l2-gc-review create service clusterip existing --tcp=80:8080
-          fresh=$(date -u +%Y-%m-%dT%H:%M:%S.000000Z)
-          expired=$(date -u -d '10 minutes ago' +%Y-%m-%dT%H:%M:%S.000000Z)
-          create_lease() {
-            cat <<YAML | kubectl create -f -
-          apiVersion: coordination.k8s.io/v1
-          kind: Lease
-          metadata:
-            namespace: kube-system
-            name: cilium-l2announce-l2-gc-review.$1
-          spec:
-            holderIdentity: l2-validation-fixture
-            leaseDurationSeconds: $2
-            renewTime: "$3"
-          YAML
-          }
-          create_lease missing-expired 30 "$expired"
-          create_lease missing-unexpired 600 "$fresh"
-          create_lease existing 30 "$expired"
+          def run(*args, data=None):
+              return sp.check_output(args, input=data, text=True, timeout=60)
 
-          orphan=lease/cilium-l2announce-l2-gc-review.missing-expired
-          if kubectl -n kube-system wait --for=delete "$orphan" --timeout=135s; then
-            observed=removed
-          else
-            current=$(kubectl -n kube-system get "$orphan" --ignore-not-found -o name)
-            observed=removed
-            if [[ -n $current ]]; then observed=retained; fi
-          fi
-          for control in missing-unexpired existing; do
-            kubectl -n kube-system get "lease/cilium-l2announce-l2-gc-review.$control" \
-              -o jsonpath='{.spec.holderIdentity}' | grep -Fxq l2-validation-fixture
-          done
-          printf 'Expired held orphan Lease: %s within 135s. Both control Leases were retained.\n' "$observed" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [[ $REVISION == pr ]]; then test "$observed" = removed; fi
+          def create(items):
+              run('kubectl','create','-f','-', data=json.dumps(dict(apiVersion='v1', kind='List', items=items)))
 
-      - name: Verify bulk L2 deletion with client-side API throttling
-        shell: bash
-        run: |
-          set -euo pipefail
-          namespace=l2-review
-          announcer=review-worker
-          probe=l2-bulk-arp
-          scratch=$(mktemp -d)
-          trap 'docker rm -f "$probe" >/dev/null 2>&1 || true; rm -rf "$scratch"' EXIT
-          docker run -d --name "$probe" --network kind --cap-add NET_RAW busybox:1.37 sleep 1200
+          net = next(ipaddress.ip_network(x['Subnet']) for x in json.loads(run('docker','network','inspect','kind','--format','{{json .IPAM.Config}}')) if ':' not in x['Subnet'])
+          ips = [str(net[i]) for i in range(-150,-70)]
+          ns = 'l2-review'
+          node = 'review-worker'
+          run('kubectl','create','namespace',ns)
+          run('kubectl','-n',ns,'create','deployment','fixture','--image=busybox:1.37','--','/bin/httpd','-f','-p','8080')
+          run('kubectl','-n',ns,'rollout','status','deployment/fixture','--timeout=50s')
+          run('docker','run','-d','--name','observer','--network','kind','--cap-add','NET_RAW','busybox:1.37','sleep','1800')
+          create([dict(apiVersion='cilium.io/v2',kind='CiliumLoadBalancerIPPool',metadata=dict(name='probe'),spec=dict(blocks=[dict(start=ips[0],stop=ips[-1])])),
+                  dict(apiVersion='cilium.io/v2alpha1',kind='CiliumL2AnnouncementPolicy',metadata=dict(name='probe'),spec=dict(serviceSelector=dict(matchLabels=dict(probe='yes')),nodeSelector=dict(matchLabels={'kubernetes.io/hostname':node}),interfaces=['^eth0$'],loadBalancerIPs=True))])
 
-          # Reserve a range disjoint from the same-name smoke test.
-          network=$(docker network inspect kind --format '{{json .IPAM.Config}}')
-          addresses=$(python3 -c 'import ipaddress, json, sys; net = next(ipaddress.ip_network(item["Subnet"]) for item in json.load(sys.stdin) if ":" not in item["Subnet"]); print("\n".join(str(net[i]) for i in range(-64, -47)))' <<< "$network")
-          mapfile -t ips <<< "$addresses"
-          test "${#ips[@]}" = 17
-          cat <<YAML | kubectl apply -f -
-          apiVersion: cilium.io/v2
-          kind: CiliumLoadBalancerIPPool
-          metadata:
-            name: review-bulk
-          spec:
-            blocks:
-              - start: "${ips[0]}"
-                stop: "${ips[16]}"
-          ---
-          apiVersion: cilium.io/v2alpha1
-          kind: CiliumL2AnnouncementPolicy
-          metadata:
-            name: review-bulk
-          spec:
-            serviceSelector:
-              matchLabels: {review: l2-bulk}
-            nodeSelector:
-              matchLabels: {kubernetes.io/hostname: "$announcer"}
-            interfaces: ['^eth0$']
-            loadBalancerIPs: true
-          YAML
+          def svc(i):
+              return dict(apiVersion='v1',kind='Service',metadata=dict(name='s-'+str(i),namespace=ns,labels=dict(probe='yes',batch='keep' if i<40 else str((i-40)//12)),annotations={'lbipam.cilium.io/ips':ips[i]}),spec=dict(type='LoadBalancer',selector=dict(app='fixture'),ports=[dict(port=8080)]))
 
-          for i in "${!ips[@]}"; do
-            role=delete
-            if ((i == 16)); then role=control; fi
-            cat <<YAML
-          apiVersion: v1
-          kind: Service
-          metadata:
-            namespace: $namespace
-            name: bulk-$i
-            labels: {review: l2-bulk, l2-case: "$role"}
-            annotations: {lbipam.cilium.io/ips: "${ips[i]}"}
-          spec:
-            type: LoadBalancer
-            selector: {app: backend}
-            ports:
-              - port: 8080
-                targetPort: 8080
-          ---
-          YAML
-          done | kubectl apply -f -
+          def held():
+              prefix='cilium-l2announce-'+ns+'.s-'
+              leases=json.loads(run('kubectl','get','leases','-n','kube-system','-o','json'))['items']
+              return {int(x['metadata']['name'][len(prefix):]) for x in leases if x['metadata']['name'].startswith(prefix) and x['spec'].get('holderIdentity')==node}
 
-          arp_all() {
-            local expected=$1 count=$2 i result
-            local -a pids=()
-            for ((i = 0; i < count; i++)); do
-              docker exec "$probe" arping -f -c 1 -w 1 "${ips[i]}" > "$scratch/$i" 2>&1 &
-              pids+=("$!")
-            done
-            local matched=0
-            for i in "${!pids[@]}"; do
-              result=0
-              wait "${pids[i]}" || result=$?
-              if [[ $expected == reply && $result == 0 ]]; then
-                matched=$((matched + 1))
-              elif [[ $expected == withdrawn && $result == 1 ]] && grep -Eq 'Received 0 response' "$scratch/$i"; then
-                matched=$((matched + 1))
-              fi
-            done
-            [[ $matched == "$count" ]]
-          }
+          def arp(i,limit=1):
+              p=sp.run(['docker','exec','observer','arping','-f','-w',str(limit),ips[i]],stdout=sp.PIPE,stderr=sp.STDOUT,text=True,timeout=limit+6)
+              if p.returncode==0: return True
+              if p.returncode==1 and 'Received 0 response' in p.stdout: return False
+              raise RuntimeError('arping failed for index '+str(i)+': rc='+str(p.returncode))
 
-          bulk_leases() {
-            kubectl -n kube-system get leases -o json | jq -c --arg prefix "cilium-l2announce-$namespace.bulk-" '[.items[] | select(.metadata.name | startswith($prefix)) | {name: .metadata.name, holder: (.spec.holderIdentity // "")}]'
-          }
+          def until(fn,limit=180):
+              end=time.monotonic()+limit
+              while not fn():
+                  if time.monotonic()>end: raise TimeoutError(fn.__name__)
+                  time.sleep(1)
 
-          waits_over_100ms() {
-            docker exec "$probe" wget -q -T 3 -O - "http://$announcer:9962/metrics" |
-              awk '/^cilium_k8s_client_rate_limiter_duration_seconds_count / {count=$2; have_count=1}
-                   /^cilium_k8s_client_rate_limiter_duration_seconds_bucket\{le="0.1"\} / {fast=$2; have_fast=1}
-                   END {if (!have_count || !have_fast) exit 1; print count-fast}'
-          }
+          def check_all(ids):
+              with cf.ThreadPoolExecutor(12) as pool: return list(pool.map(arp,ids))
 
-          kubectl -n "$namespace" wait svc -l review=l2-bulk --for=jsonpath='{.status.loadBalancer.ingress[0].ip}' --timeout=150s
-          for ((attempt = 0; attempt < 100; attempt++)); do
-            if arp_all reply 17; then break; fi
-            sleep 1
-          done
-          arp_all reply 17 || { cat "$scratch"/*; exit 1; }
-          bulk_leases | jq -e --arg node "$announcer" 'length == 17 and all(.holder == $node)'
-          wait_before=$(waits_over_100ms)
-          kubectl -n "$namespace" delete svc -l 'review=l2-bulk,l2-case=delete' --wait=true --timeout=30s
+          def allocated(i):
+              return run('kubectl','get','svc','-n',ns,'s-'+str(i),'-o','jsonpath={.status.loadBalancer.ingress[0].ip}')==ips[i]
 
-          # Sample the leases after the wire probes so a held Lease demonstrates overlap.
-          withdrawn=false
-          held=0
-          for ((attempt = 0; attempt < 15; attempt++)); do
-            if arp_all withdrawn 16; then
-              held=$(bulk_leases | jq '[.[] | select((.name | endswith(".bulk-16") | not) and .holder != "")] | length')
-              printf 'All 16 deleted Services stopped answering ARP with %s deleted-Service Leases still held.\n' "$held"
-              withdrawn=true
-              break
-            fi
-          done
-          printf "Bulk withdrawal within 15 probe rounds: %s. Held Leases at withdrawal: %s.\n" "$withdrawn" "$held" | tee -a "$GITHUB_STEP_SUMMARY"
-          docker exec "$probe" arping -f -c 1 -w 2 "${ips[16]}"
+          def result(msg):
+              print(msg,flush=True)
+              with open(os.environ['GITHUB_STEP_SUMMARY'],'a') as f: print(msg+'\n',file=f)
 
-          for ((attempt = 0; attempt < 120; attempt++)); do
-            if bulk_leases | jq -e --arg node "$announcer" 'length == 1 and .[0].holder == $node and (.[0].name | endswith(".bulk-16"))'; then
-              break
-            fi
-            sleep 2
-          done
-          bulk_leases | jq -e --arg node "$announcer" 'length == 1 and .[0].holder == $node and (.[0].name | endswith(".bulk-16"))'
-          arp_all withdrawn 16 || { cat "$scratch"/*; exit 1; }
-          docker exec "$probe" arping -f -c 1 -w 2 "${ips[16]}"
-          wait_after=$(waits_over_100ms)
-          test "$wait_after" -gt "$wait_before"
-          printf 'Bulk cleanup completed, the control stayed advertised, and client waits over 100 ms rose from %s to %s.\n' "$wait_before" "$wait_after" | tee -a "$GITHUB_STEP_SUMMARY"
-          if [[ $REVISION == pr ]]; then
-            test "$withdrawn" = true && test "$held" -gt 0
-          fi
-
+          result('One eligible node, QPS/burst 10/20, Lease timings 15s/5s/2s. Each trial deletes 12 of 52 and creates one distinct Service. Times use a monotonic clock. ARP probes run at approximately one-second intervals.')
+          create([svc(i) for i in range(52)])
+          for trial in range(3):
+              first=40+12*trial
+              new=first+12
+              if trial: create([svc(i) for i in range(first+1,new)])
+              current=set(range(40))|set(range(first,new))
+              until(lambda: current.issubset(held()))
+              time.sleep(12)
+              until(lambda: all(check_all(sorted(current))))
+              assert not arp(new) and arp(0)
+              print('Trial',trial+1,'all 52 answered, fresh address silent, deleting 12',flush=True)
+              t0=time.monotonic()
+              run('kubectl','delete','svc','-n',ns,'-l','batch='+str(trial),'--wait=true','--timeout=45s')
+              t1=time.monotonic()
+              create([svc(new)])
+              t2=time.monotonic()
+              with cf.ThreadPoolExecutor(3) as pool:
+                  def measure(fn):
+                      value=fn()
+                      return value,time.monotonic()
+                  hit=pool.submit(measure,lambda: arp(new,180))
+                  lb=pool.submit(measure,lambda: until(lambda: allocated(new)))
+                  control=pool.submit(measure,lambda: arp(0,4))
+                  ok,t3=hit.result()
+                  _,tip=lb.result()
+                  assert control.result()[0]
+              result(f'Trial {trial+1}: delete call {t1-t0:.3f}s, create call {t2-t1:.3f}s, observed IP after {tip-t1:.3f}s, first ARP from create start {t3-t1:.3f}s, from create completion {t3-t2:.3f}s, from deletion start {t3-t0:.3f}s, replied={ok}.')
+              assert ok and arp(new) and arp(0)
+              until(lambda: not any(check_all(range(first,new))))
+              assert arp(0) and arp(new)
+              result(f'Trial {trial+1}: deleted addresses silent, new and retained controls answered. Held deleted leases at this sample: {len(held() & set(range(first,new)))}.')
+          PY
       - name: Collect cluster state on failure
         if: failure()
         run: |
