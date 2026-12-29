@@ -219,22 +219,26 @@ func checkServicePeers(t *testing.T, entry, backend *handoffFixture,
 	if err := policy.Delete(servicePolicy[0]); err != nil {
 		t.Fatal(err)
 	}
-	if err := entry.peerNS[0].Do(func() error {
-		dialer := net.Dialer{Timeout: 700 * time.Millisecond,
-			LocalAddr: &net.TCPAddr{IP: net.ParseIP("203.0.113.9"), Port: 46201}}
-		conn, err := dialer.Dial("tcp4", net.JoinHostPort(vip.String(), "8443"))
-		if err == nil {
-			conn.Close()
-			return errors.New("a new Service connection bypassed backend ingress policy")
+	expectDenied := func(port int) {
+		t.Helper()
+		if err := entry.peerNS[0].Do(func() error {
+			dialer := net.Dialer{Timeout: 700 * time.Millisecond,
+				LocalAddr: &net.TCPAddr{IP: net.ParseIP("203.0.113.9"), Port: port}}
+			conn, err := dialer.Dial("tcp4", net.JoinHostPort(vip.String(), "8443"))
+			if err == nil {
+				conn.Close()
+				return errors.New("unexpected Service admission")
+			}
+			var timeout net.Error
+			if !errors.As(err, &timeout) || !timeout.Timeout() {
+				return err
+			}
+			return nil
+		}); err != nil {
+			t.Fatal(err)
 		}
-		var timeout net.Error
-		if !errors.As(err, &timeout) || !timeout.Timeout() {
-			return err
-		}
-		return nil
-	}); err != nil {
-		t.Fatal(err)
 	}
+	expectDenied(46201)
 	backend.noPending(t)
 	if _, err := io.WriteString(clients[1], "still permitted"); err != nil {
 		t.Fatal(err)
@@ -272,6 +276,28 @@ func checkServicePeers(t *testing.T, entry, backend *handoffFixture,
 	}
 	defer accepted.Close()
 	transferHandoff(t, retry.(*net.TCPConn), accepted, "new lifetime after reclamation")
+
+	if entry != backend {
+		// Both tenant policies now allow traffic. A mismatched relay must
+		// nevertheless be refused before the backend accepts a child.
+		peers := backendOverlay.Maps["cilium_vtep_peers4"]
+		key := wireIP(entry.under[0].ip)
+		var original [8]byte
+		if err := peers.Lookup(key, &original); err != nil {
+			t.Fatal(err)
+		}
+		wrong := original
+		binary.NativeEndian.PutUint16(wrong[6:], uint16(servicePolicy[1].Identity))
+		if err := peers.Update(key, wrong, ebpf.UpdateExist); err != nil {
+			t.Fatal(err)
+		}
+		expectDenied(46202)
+		if err := peers.Update(key, original, ebpf.UpdateExist); err != nil {
+			t.Fatal(err)
+		}
+		backend.noPending(t)
+		transferHandoff(t, clients[1], servers[1], "unaffected tenant after relay mismatch")
+	}
 }
 
 type serviceReplyKey struct {
