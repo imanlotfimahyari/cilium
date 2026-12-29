@@ -16,6 +16,7 @@ import (
 	dpbpf "github.com/cilium/cilium/bpf"
 	"github.com/cilium/cilium/pkg/bpf"
 	"github.com/cilium/cilium/pkg/datapath/config"
+	"github.com/cilium/cilium/pkg/datapath/vtep/returnaffinity"
 	"github.com/cilium/cilium/pkg/identity"
 	"github.com/cilium/cilium/pkg/maps/registry"
 	"github.com/cilium/cilium/pkg/option"
@@ -62,16 +63,28 @@ func defaultOverlayMapRenames(lnc *config.Config, link netlink.Link) (renames ma
 }
 
 func replaceOverlayDatapath(ctx context.Context, logger *slog.Logger, reg *registry.MapRegistry,
-	collLoader *bpfCollectionLoader, lnc *config.Config, link netlink.Link) error {
-	objFile, err := dpbpf.Collections.Open(overlayObj)
+	collLoader *bpfCollectionLoader, lnc *config.Config, link netlink.Link, affinity *returnaffinity.Controller) error {
+	objName := overlayObj
+	if affinity != nil && affinity.Enabled() {
+		objName = "bpf_overlay_vtep.o"
+	}
+	objFile, err := dpbpf.Collections.Open(objName)
 	if err != nil {
-		return fmt.Errorf("opening eBPF ELF %s: %w", overlayObj, err)
+		return fmt.Errorf("opening eBPF ELF %s: %w", objName, err)
 	}
 	defer objFile.Close()
 
 	spec, err := ebpf.LoadCollectionSpecFromReader(objFile.(io.ReaderAt))
 	if err != nil {
-		return fmt.Errorf("loading eBPF ELF %s: %w", overlayObj, err)
+		return fmt.Errorf("loading eBPF ELF %s: %w", objName, err)
+	}
+
+	var replacements map[string]*ebpf.Map
+	if affinity != nil && affinity.Enabled() {
+		replacements, err = affinity.MapReplacements(spec)
+		if err != nil {
+			return err
+		}
 	}
 
 	var obj overlayObjects
@@ -81,7 +94,8 @@ func replaceOverlayDatapath(ctx context.Context, logger *slog.Logger, reg *regis
 		Constants:   overlayConfiguration(lnc, link),
 		MapRenames:  overlayMapRenames(lnc, link),
 		CollectionOptions: ebpf.CollectionOptions{
-			Maps: ebpf.MapOptions{PinPath: bpf.TCGlobalsPath()},
+			Maps:            ebpf.MapOptions{PinPath: bpf.TCGlobalsPath()},
+			MapReplacements: replacements,
 		},
 		ConfigDumpPath: filepath.Join(bpfStateDeviceDir(link.Attrs().Name), overlayConfig),
 	}, lnc, attachmentContextOverlay(link), bpffsDevicePluginPinsTcDir(bpf.CiliumPath(), link))

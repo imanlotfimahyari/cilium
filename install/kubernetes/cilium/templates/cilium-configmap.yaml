@@ -1353,6 +1353,9 @@ data:
 
 {{- if hasKey .Values "vtep" }}
   enable-vtep: {{ .Values.vtep.enabled | quote }}
+{{- if (dig "experimentalReturnAffinity" "enabled" false .Values.vtep) }}
+  enable-experimental-vtep-return-affinity: "true"
+{{- end }}
 {{- if hasKey .Values.vtep "endpoint" }}
   vtep-endpoint: {{ .Values.vtep.endpoint | quote }}
 {{- end }}

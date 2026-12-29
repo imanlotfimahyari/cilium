@@ -55,6 +55,10 @@
 #include "lib/socket_lb.h"
 #include "lib/lb_per_packet.h"
 
+#ifdef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
+#include "lib/vtep_return_core.h"
+#endif
+
 static __always_inline int
 lxc_deliver_to_host(struct __ctx_buff *ctx, __u32 src_sec_identity)
 {
@@ -745,6 +749,50 @@ int tail_handle_ipv6(struct __ctx_buff *ctx)
 
 DEFINE_AUX(struct ct_buffer4, cilium_tail_call_buffer4);
 
+#ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
+static __always_inline int
+lxc_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, enum ct_status ct_status,
+		       const struct ct_state *ct_state, struct trace_ctx *trace __maybe_unused)
+{
+	struct ipv4_ct_tuple tuple = {};
+	struct vtep_service_binding4 *binding;
+	struct vtep_service_reply4 reply;
+	fraginfo_t fraginfo = ipfrag_encode_ipv4(ip4);
+	int l4_off = ETH_HLEN + ipv4_hdrlen(ip4);
+	int ret;
+
+	if (ip4->protocol != IPPROTO_TCP || ip4->daddr != CONFIG(router_ipv4).be32)
+		return CTX_ACT_OK;
+	if (ipfrag_is_fragment(fraginfo))
+		return DROP_FRAG_NOSUPPORT;
+	ret = lb4_extract_tuple(ctx, ip4, fraginfo, l4_off, &tuple);
+	if (IS_ERR(ret))
+		return ret;
+	reply = vtep_service_reply_key4(&tuple);
+	if (!vtep_service_port4(reply.router_port))
+		return CTX_ACT_OK;
+
+	if (ip4->ihl != 5 || ct_status != CT_REPLY || !ct_state->from_tunnel ||
+	    ct_state->node_port || ct_state->rev_nat_index ||
+	    ct_state->nat_port || ct_state->proxy_redirect)
+		return DROP_INVALID;
+	binding = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
+	if (!binding || binding->backend_node)
+		return DROP_NAT_NO_MAPPING;
+#ifndef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
+	return DROP_INVALID;
+#else
+	__be32 peer;
+
+	ret = vtep_core_reply_peer4(ctx, &peer);
+	if (IS_ERR(ret) || peer)
+		return DROP_INVALID;
+	return vtep_service_reverse4(ctx, &tuple, &reply, l4_off,
+				     bpf_ntohs(ip4->tot_len) - ipv4_hdrlen(ip4), binding, trace);
+#endif
+}
+#endif
+
 static __always_inline int
 ipv4_forward_to_destination(struct __ctx_buff *ctx, struct iphdr *ip4,
 			    struct ipv4_ct_tuple *tuple,
@@ -762,6 +810,37 @@ ipv4_forward_to_destination(struct __ctx_buff *ctx, struct iphdr *ip4,
 {
 	struct remote_endpoint_info fake_info = {0};
 	int ret;
+#ifdef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
+	bool native_local_host = false;
+#endif
+
+#ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
+	if (vtep_service_enabled4()) {
+		void *data, *data_end;
+
+		ret = lxc_vtep_service_reply4(ctx, ip4, ct_status, ct_state, trace);
+		if (ret != CTX_ACT_OK)
+			return ret;
+		if (!revalidate_data(ctx, &data, &data_end, &ip4))
+			return DROP_INVALID;
+	}
+#endif
+
+#ifdef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
+	if (ip4->protocol == IPPROTO_TCP) {
+		void *data, *data_end;
+
+		if (proxy_port || from_l7lb || hairpin_flow || ct_state->loopback ||
+		    ct_state->rev_nat_index || ct_state->nat_port || ct_state->proxy_redirect)
+			return DROP_INVALID;
+		ret = vtep_core_reply4(ctx, trace);
+		if (ret != CTX_ACT_OK)
+			return ret;
+		/* Source-MAC restoration invalidates packet pointers. */
+		if (!revalidate_data(ctx, &data, &data_end, &ip4))
+			return DROP_INVALID;
+	}
+#endif
 
 	if (CONFIG(srv6_cfg).enable) {
 		const __u32 *vrf_id;
@@ -876,6 +955,17 @@ ipv4_forward_to_destination(struct __ctx_buff *ctx, struct iphdr *ip4,
 								    bpf_htons(ETH_P_IP),
 								    trace);
 
+#ifdef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
+				/* Native ownership has already been checked. Preserve
+				 * Cilium's ordinary local-stack delivery for an exact
+				 * host address (including kubelet TCP probes). This is
+				 * not permission to route arbitrary external prefixes
+				 * through the ownership-unaware legacy host path.
+				 */
+				if (ip4->protocol == IPPROTO_TCP && (ep->flags & ENDPOINT_F_HOST))
+					native_local_host = true;
+#endif
+
 				goto pass_to_stack;
 			}
 
@@ -894,7 +984,8 @@ skip_local_delivery:
 	 * stack to bpf_host for VTEP redirection. When L7 proxy enabled, but no
 	 * L7 policy applied to pod, VTEP redirection also happen here.
 	 */
-	if (HAVE_ENCAP && CONFIG(enable_vtep)) {
+	if (HAVE_ENCAP && CONFIG(enable_vtep) &&
+	    (!is_defined(ENABLE_VTEP_RETURN_SOCKET_AFFINITY) || ip4->protocol != IPPROTO_TCP)) {
 		struct vtep_key vkey = {
 			.vtep_ip = ip4->daddr & CONFIG(vtep_mask),
 		};
@@ -990,7 +1081,15 @@ skip_local_delivery:
 		}
 	}
 
-pass_to_stack:
+pass_to_stack: __maybe_unused
+#ifdef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
+	/* The host's legacy prefix route has no socket-ownership verdict. Native
+	 * TCP must use a direct BPF delivery path or fail closed, never pass into
+	 * an unaware host path that can reinterpret the overlapping prefix.
+	 */
+	if (ip4->protocol == IPPROTO_TCP && !native_local_host)
+		return DROP_NO_FIB;
+#endif
 	/* L7 LB traffic reaches this label whenever the endpoint lookup above
 	 * did not deliver it: for a remote backend, or for one delivered to the
 	 * host. How it continues depends on which hook `cil_lxc_policy_egress`
@@ -1791,6 +1890,26 @@ ipv4_policy(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 src_label,
 	ret = ct_buffer->ret;
 	l4_off = ct_buffer->l4_off;
 
+#ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
+	if (vtep_service_enabled4()) {
+		verdict = vtep_service_ingress4(ctx, ip4, &src_label, from_tunnel);
+		if (IS_ERR(verdict))
+			return verdict;
+		if (ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_LOCAL_DELIVERY ||
+		    ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_REMOTE_DELIVERY) {
+#ifndef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
+			return DROP_EP_NOT_READY;
+#else
+			/* Service ingress must pass ingress policy even when
+			 * a conflicting CT entry remains for the wire tuple.
+			 */
+			if (ret == CT_REPLY || ret == CT_RELATED || ct_state->loopback)
+				return DROP_INVALID;
+#endif
+		}
+	}
+#endif
+
 	switch (ret) {
 	case CT_REPLY:
 	case CT_RELATED:
@@ -1875,6 +1994,18 @@ ipv4_policy(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 src_label,
 
 		break;
 	}
+
+
+#ifdef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
+	/* Ingress verdict precedes admission; admission precedes publishing CT.
+	 * Local delivery has already completed its Ethernet source rewrite.
+	 */
+	verdict = vtep_core_admit4(ctx, from_tunnel, src_label, *proxy_port,
+				   ct_state->rev_nat_index || ct_state->nat_port ||
+				   ct_state->loopback || ct_state_new.loopback);
+	if (IS_ERR(verdict))
+		return verdict;
+#endif
 
 	if (ret == CT_NEW) {
 		if (NODEPORT_ENABLED && CONFIG(srv6_cfg).enable)

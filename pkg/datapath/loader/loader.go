@@ -20,6 +20,7 @@ import (
 	"github.com/cilium/cilium/pkg/datapath/loader/types"
 	"github.com/cilium/cilium/pkg/datapath/prefilter"
 	"github.com/cilium/cilium/pkg/datapath/tables"
+	"github.com/cilium/cilium/pkg/datapath/vtep/returnaffinity"
 	"github.com/cilium/cilium/pkg/endpointstate"
 	"github.com/cilium/cilium/pkg/maps/callsmap"
 	"github.com/cilium/cilium/pkg/maps/registry"
@@ -38,6 +39,7 @@ type loader struct {
 	logger *slog.Logger
 
 	registry *registry.MapRegistry
+	affinity *returnaffinity.Controller
 
 	hostDpInitializedOnce sync.Once
 	hostDpInitialized     chan struct{}
@@ -70,6 +72,7 @@ type Params struct {
 	Devices            statedb.Table[*tables.Device]
 	EPRestorer         promise.Promise[endpointstate.Restorer]
 	BIGTCPConfig       bigtcp.Config
+	Affinity           *returnaffinity.Controller `optional:"true"`
 
 	// Force map initialisation before loader.
 	bpf.MapGroup
@@ -86,6 +89,7 @@ func newLoader(p Params) *loader {
 	return &loader{
 		logger:              p.Logger,
 		registry:            p.MapRegistry,
+		affinity:            p.Affinity,
 		sysctl:              p.Sysctl,
 		hostDpInitialized:   make(chan struct{}),
 		prefilter:           p.Prefilter,

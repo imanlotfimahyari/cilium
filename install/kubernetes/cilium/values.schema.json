@@ -7919,6 +7919,14 @@
         "endpoint": {
           "type": "string"
         },
+        "experimentalReturnAffinity": {
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            }
+          },
+          "type": "object"
+        },
         "mac": {
           "type": "string"
         },

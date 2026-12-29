@@ -4,6 +4,9 @@
 include ../Makefile.defs
 
 BPF = bpf_lxc.o bpf_overlay.o bpf_sock.o bpf_host.o bpf_wireguard.o bpf_xdp.o
+BPF += bpf_vtep_return.o bpf_lxc_vtep.o bpf_lxc_service.o bpf_overlay_vtep.o
+bpf_lxc_vtep.o bpf_lxc_service.o: bpf_lxc.c
+bpf_overlay_vtep.o: bpf_overlay.c
 ALIGNCHECKER = ../pkg/alignchecker/bpf_alignchecker.o
 
 # Add the ability to override variables
