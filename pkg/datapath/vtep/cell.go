@@ -54,8 +54,8 @@ type vtepManagerParams struct {
 func newVTEPManager(params vtepManagerParams) error {
 	if len(params.Config.VTEPServicePeerIdentities) != 0 &&
 		(!option.Config.EnableVTEP || params.Affinity == nil || !params.Affinity.Enabled() ||
-			params.Tunnel.EncapProtocol() != tunnel.Geneve) {
-		return fmt.Errorf("vtep-service-peer-identities requires experimental Geneve VTEP return affinity")
+			(params.Tunnel.EncapProtocol() != tunnel.Geneve && params.Tunnel.EncapProtocol() != tunnel.VXLAN)) {
+		return fmt.Errorf("vtep-service-peer-identities requires experimental VXLAN or Geneve VTEP return affinity")
 	}
 	if !option.Config.EnableVTEP {
 		return nil
@@ -71,7 +71,16 @@ func newVTEPManager(params vtepManagerParams) error {
 			peers[i].Address = p.As4()
 			copy(peers[i].MAC[:], validatedConfig.vtepMACs[i][:])
 		}
-		if err := configureServiceIdentities(peers, params.Config.VTEPServicePeerIdentities, option.Config.FixedIdentityMapping); err != nil {
+		tenants, err := ServiceTenantLabels(params.Config.VTEPServicePeerIdentities, option.Config.FixedIdentityMapping)
+		if err != nil {
+			return err
+		}
+		for id, label := range tenants {
+			if identity.GetReservedID(label).StringID() != id {
+				return fmt.Errorf("VTEP tenant identity was not registered before policy initialization")
+			}
+		}
+		if err := configureServiceIdentities(peers, params.Config.VTEPServicePeerIdentities, tenants); err != nil {
 			return err
 		}
 		if err := params.Affinity.ConfigurePeers(peers); err != nil {
@@ -95,6 +104,42 @@ func newVTEPManager(params vtepManagerParams) error {
 	return nil
 }
 
+const ServicePeerFlag = "vtep-service-peer-identities"
+
+// ServiceTenantLabels validates the entire peer=ID=label set before the daemon
+// registers any reserved identity. Legacy mappings are only a collision check.
+func ServiceTenantLabels(assignments []string, legacy map[string]string) (map[string]string, error) {
+	tenants := make(map[string]string)
+	seen := make(map[netip.Addr]bool)
+	for _, entry := range assignments {
+		addr, rest, _ := strings.Cut(entry, "=")
+		value, label, _ := strings.Cut(rest, "=")
+		ip, err := netip.ParseAddr(addr)
+		if err != nil || !ip.Is4() || seen[ip] {
+			return nil, fmt.Errorf("%s requires unique IPv4 peers", ServicePeerFlag)
+		}
+		seen[ip] = true
+		id, err := identity.ParseNumericIdentity(value)
+		if err != nil || !identity.IsUserReservedIdentity(id) || id.StringID() != value ||
+			!strings.HasPrefix(label, "vtep-tenant-") || len(validation.IsDNS1123Label(label)) != 0 {
+			return nil, fmt.Errorf("%s expects peer=128..255=vtep-tenant-name", ServicePeerFlag)
+		}
+		for k, v := range legacy {
+			other, err := identity.ParseNumericIdentity(k)
+			if err != nil || other == id || v == label {
+				return nil, fmt.Errorf("VTEP tenant conflicts with a legacy identity mapping")
+			}
+		}
+		for k, v := range tenants {
+			if (k == value) != (v == label) {
+				return nil, fmt.Errorf("VTEP tenant labels and IDs must correspond one-to-one")
+			}
+		}
+		tenants[value] = label
+	}
+	return tenants, nil
+}
+
 // configureServiceIdentities requires a mapping for every exact peer when
 // tenant policy is enabled. The same fixed identity may serve multiple peers
 // for one tenant. Its label is journaled so changing it also requires a drain.
@@ -111,7 +156,7 @@ func configureServiceIdentities(peers []returnaffinity.Peer, assignments []strin
 		if _, duplicate := mappings[address]; !ok || duplicate {
 			return fmt.Errorf("vtep-service-peer-identities requires a single address=identity assignment per peer")
 		}
-		mappings[address] = value
+		mappings[address], _, _ = strings.Cut(value, "=")
 	}
 	for i := range peers {
 		peer := &peers[i]
@@ -121,13 +166,8 @@ func configureServiceIdentities(peers []returnaffinity.Peer, assignments []strin
 			return fmt.Errorf("each exact VTEP peer requires a canonical user-reserved Service identity")
 		}
 		label := fixed[value]
-		if !strings.HasPrefix(label, "vtep-tenant-") || len(validation.IsDNS1123Label(label)) != 0 {
-			return fmt.Errorf("VTEP Service identities require fixed-identity-mapping labels named vtep-tenant-*")
-		}
-		for otherID, otherLabel := range fixed {
-			if otherID != value && otherLabel == label {
-				return fmt.Errorf("each VTEP tenant label must belong to exactly one fixed identity")
-			}
+		if label == "" {
+			return fmt.Errorf("missing VTEP Service tenant label")
 		}
 		peer.ServiceIdentity = uint16(id)
 		peer.ServiceLabel = label
@@ -148,7 +188,7 @@ func (r config) Flags(flags *pflag.FlagSet) {
 	flags.StringSlice("vtep-endpoint", r.VTEPEndpoint, "List of VTEP IP addresses")
 	flags.StringSlice("vtep-cidr", r.VTEPCIDR, "List of VTEP CIDRs that will be routed towards VTEPs for traffic cluster egress")
 	flags.StringSlice("vtep-mac", r.VTEPMAC, "List of VTEP MAC addresses for forwarding traffic outside the cluster")
-	flags.StringSlice("vtep-service-peer-identities", r.VTEPServicePeerIdentities, "Exact VTEP peer IPv4 address to fixed tenant policy identity mappings for experimental Geneve Services")
+	flags.StringSlice(ServicePeerFlag, r.VTEPServicePeerIdentities, "Experimental Service tenant mappings: IPv4=ID=vtep-tenant-name for every peer")
 }
 
 func (r config) validatedConfig() (*vtepManagerConfig, error) {

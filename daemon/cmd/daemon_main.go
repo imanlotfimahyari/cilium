@@ -30,6 +30,7 @@ import (
 	"github.com/cilium/cilium/pkg/datapath/linux/probes"
 	datapathOption "github.com/cilium/cilium/pkg/datapath/option"
 	datapathTables "github.com/cilium/cilium/pkg/datapath/tables"
+	vtepconfig "github.com/cilium/cilium/pkg/datapath/vtep"
 	"github.com/cilium/cilium/pkg/defaults"
 	endpointTypes "github.com/cilium/cilium/pkg/endpoint/types"
 	"github.com/cilium/cilium/pkg/endpointmanager"
@@ -965,6 +966,19 @@ func initEnv(logger *slog.Logger, vp *viper.Viper) {
 	policy.SetPolicyEnabled(option.Config.EnablePolicy)
 	if option.Config.PolicyAuditMode {
 		logger.Warn(fmt.Sprintf("%s is enabled. Network policy will not be enforced.", option.PolicyAuditMode))
+	}
+
+	// ConfigMap values are comma-separated; CLI values may already be slices.
+	var peers []string
+	for _, group := range vp.GetStringSlice(vtepconfig.ServicePeerFlag) {
+		peers = append(peers, strings.Split(group, ",")...)
+	}
+	tenants, tenantErr := vtepconfig.ServiceTenantLabels(peers, option.Config.FixedIdentityMapping)
+	if tenantErr != nil || (len(tenants) > 0 && !option.Config.EnableVTEP) {
+		logging.Fatal(logger, "Invalid VTEP tenant configuration; requires enabled VTEP", logfields.Error, tenantErr)
+	}
+	if err := identity.AddUserDefinedNumericIdentitySet(tenants); err != nil {
+		logging.Fatal(logger, "Invalid VTEP tenant identities", logfields.Error, err)
 	}
 
 	if err := identity.AddUserDefinedNumericIdentitySet(option.Config.FixedIdentityMapping); err != nil {

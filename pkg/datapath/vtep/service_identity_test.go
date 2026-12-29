@@ -4,6 +4,7 @@
 package vtep
 
 import (
+	"strings"
 	"testing"
 
 	"github.com/cilium/cilium/pkg/datapath/vtep/returnaffinity"
@@ -68,7 +69,15 @@ func TestConfigureServiceIdentities(t *testing.T) {
 			peers := []returnaffinity.Peer{
 				{Address: [4]byte{192, 0, 2, 1}}, {Address: [4]byte{192, 0, 2, 2}},
 			}
-			if err := configureServiceIdentities(peers, tt.assignments, tt.fixed); (err != nil) != tt.invalid {
+			for i, entry := range tt.assignments {
+				_, id, _ := strings.Cut(entry, "=")
+				tt.assignments[i] += "=" + tt.fixed[id]
+			}
+			labels, err := ServiceTenantLabels(tt.assignments, nil)
+			if err == nil {
+				err = configureServiceIdentities(peers, tt.assignments, labels)
+			}
+			if (err != nil) != tt.invalid {
 				t.Fatalf("unexpected validation result: %v", err)
 			}
 			if tt.invalid {
@@ -80,5 +89,19 @@ func TestConfigureServiceIdentities(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestTenantMigration(t *testing.T) {
+	mapping := []string{"192.0.2.1=128=vtep-tenant-a"}
+	for _, legacy := range []map[string]string{{"128": "other"}, {"129": "vtep-tenant-a"}} {
+		if _, err := ServiceTenantLabels(mapping, legacy); err == nil {
+			t.Fatal("accepted conflicting legacy entry")
+		}
+	}
+	for _, entry := range []string{"192.0.2.2=128", "192.0.2.2=128=vtep-tenant-b", "192.0.2.2=2=vtep-tenant-b"} {
+		if _, err := ServiceTenantLabels(append(mapping, entry), nil); err == nil {
+			t.Fatal("accepted invalid tenant")
+		}
 	}
 }
