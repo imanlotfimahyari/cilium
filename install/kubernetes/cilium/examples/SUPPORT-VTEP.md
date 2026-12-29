@@ -7,8 +7,8 @@ and copy it when packaging. Other design/runbook documents describe mechanisms,
 not a separate support contract. Historical `VALIDATION-v*.md` reports record
 only their named checkpoints.
 
-Integration snapshot: upstream `2add8418b4121be58be881b1f8ae533205d78544`,
-20 November 2026, on `experimental/vtep-return-affinity-lab-v29`.
+Integration snapshot: upstream `a6620aa8fede33c2e245ab3d35f39b992047518a`,
+29 December 2026, on `experimental/vtep-return-affinity-lab-v29`.
 The Geneve packet cases are covered by isolated Debian and AL2023 VM fixtures.
 This is an experimental, default-off personal-fork feature.
 
@@ -120,6 +120,41 @@ historical checkpoints only.
   insertion-failure counters or reserved capacity guarantees.
 
 These bounds are runtime contracts, not additional configurable Helm fields.
+
+## Embedded objects and operational diagnostics
+
+This rebase uses precompiled BPF. Build with `make -C bpf all` before Go tests.
+The stock objects remain selected when disabled. Enabled nodes use a separate
+overlay, a Service guard for unselected pods, a selected-pod variant and a
+socket runtime. Drain and disable with the old agent before switching builds;
+do not mix versions. Earlier VM results are historical, not a verifier or
+live cluster pass for the new objects.
+
+The existing 21 pins include an agent-created schema marker and 20 BPF maps:
+six socket/peer maps, three Service maps, six TIME-WAIT maps and five cookie
+maps. Six tracing hooks cover TIME-WAIT and two cover cookies. Cleanup precedes
+producers during attachment; teardown reverses the order. The registry and
+ELF tests share one hook list. No pin or hook was removed.
+
+With the experiment and agent metrics enabled, inspect:
+- `cilium_vtep_return_sample_complete`: 0 means no trustworthy occupancy sample.
+- `cilium_vtep_return_map_headroom{map,stage}`: sampled slots per enumerable hash.
+  Check both service_nat maps. Zero indicates observed saturation, not drops.
+- `cilium_vtep_return_events_total{reason}`: existing kernel events including
+  cookie_rejected, cookie_insert_failures, timewait_rejected and
+  packet_or_proof_insert_failures. These are not Service rejection counts.
+
+Scrapes share a 15-second cache with a one-second scan deadline. Incomplete
+samples suppress other series. No addresses, tenants or connection keys appear.
+Only port collisions retry allocation. Failed forward deletion restores the
+deadline for revalidation; failed reverse deletion retries that reservation
+alone. A reset or idle interval still cannot prove an established flow closed.
+Run the host failure fixture from the repository root:
+
+```sh
+cc -Wall -Werror contrib/vtep-return-affinity/tests/service_gc.c -o /tmp/vtep-gc-test
+/tmp/vtep-gc-test
+```
 
 ## Remaining production gates
 
