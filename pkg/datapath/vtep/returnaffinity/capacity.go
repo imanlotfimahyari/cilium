@@ -44,9 +44,9 @@ type CapacityMap struct {
 func describeCapacity(entry *CapacityMap) {
 	entry.Stage = "runtime"
 	switch entry.Name {
-	case "cilium_vtep_admit4":
+	case SocketAdmitMap:
 		entry.Stage = "syn_admission"
-	case "cilium_vtep_req4":
+	case SocketRequestMap:
 		entry.Stage = "request_binding"
 	case ServiceForwardMap, ServiceReverseMap:
 		entry.Stage = "service_nat"
@@ -97,9 +97,9 @@ func countCapacityKeys(ctx context.Context, m capacityKeys, maximum uint32) (uin
 	}
 }
 
-// InspectCapacity opens only the existing validated v3 bundle. It never creates,
+// InspectCapacity opens only the existing validated bundle. It never creates,
 // updates, deletes, pins, unpins, collects or replaces anything. Keep this scan
-// out of packet processing, readiness and GC: it is explicitly operator-invoked.
+// out of packet processing, readiness and GC: the metrics collector rate-limits its own scans.
 func InspectCapacity(ctx context.Context, mapDirectory string) (report CapacityReport) {
 	report.Started = time.Now().UTC()
 	report.Limitations = []string{

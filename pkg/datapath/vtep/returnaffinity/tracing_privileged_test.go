@@ -72,7 +72,7 @@ func TestPrivilegedTracingRestartPreservesCompleteGraph(t *testing.T) {
 		}
 		linkIDs[name] = info.ID
 	}
-	if len(mapIDs) != len(socketMapSpecs(SocketCapacity)) || len(linkIDs) != 8 {
+	if len(mapIDs) != len(socketMapSpecs(SocketCapacity)) || len(linkIDs) != len(managedTracingHooks) {
 		t.Fatalf("incomplete runtime: %d maps, %d hooks", len(mapIDs), len(linkIDs))
 	}
 	c.Close()
@@ -97,7 +97,7 @@ func TestPrivilegedTracingRestartPreservesCompleteGraph(t *testing.T) {
 }
 
 func TestPrivilegedTracingRejectsPartialOrChangedState(t *testing.T) {
-	for _, scenario := range append(append([]string(nil), timewaitHooks...), "proof_map", "schema_v1", "schema_v2", CookieLedgerMap, CookieACKMap, CookieChildMap, CookiePacketMap, CookieStatsMap, "changed_code", "wrong_maps") {
+	for _, scenario := range append(append([]string(nil), managedTracingHooks...), "proof_map", "schema_v1", "schema_v2", CookieLedgerMap, CookieACKMap, CookieChildMap, CookiePacketMap, CookieStatsMap, "changed_code", "wrong_maps") {
 		t.Run(scenario, func(t *testing.T) {
 			c, spec := tracingController(t)
 			var held link.Link
@@ -121,7 +121,7 @@ func TestPrivilegedTracingRejectsPartialOrChangedState(t *testing.T) {
 				}
 			case "changed_code":
 				spec = spec.Copy()
-				spec.Programs[timewaitHooks[0]].Instructions = asm.Instructions{asm.Mov.Imm(asm.R0, 0), asm.Return()}
+				spec.Programs[managedTracingHooks[0]].Instructions = asm.Instructions{asm.Mov.Imm(asm.R0, 0), asm.Return()}
 			case "wrong_maps":
 				other := spec.Copy()
 				for _, m := range other.Maps {
@@ -132,7 +132,7 @@ func TestPrivilegedTracingRejectsPartialOrChangedState(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer coll.Close()
-				name := timewaitHooks[0]
+				name := managedTracingHooks[0]
 				if err := os.Remove(c.tracingPath(name)); err != nil {
 					t.Fatal(err)
 				}
@@ -181,7 +181,7 @@ func TestPrivilegedTracingPinLossRevokesReadiness(t *testing.T) {
 	if err := c.Commit(n.r.Cookie); err != nil {
 		t.Fatal(err)
 	}
-	name := timewaitHooks[0]
+	name := managedTracingHooks[0]
 	if err := c.tracing[name].Unpin(); err != nil {
 		t.Fatal(err)
 	}

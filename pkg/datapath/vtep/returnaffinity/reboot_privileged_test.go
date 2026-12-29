@@ -113,7 +113,7 @@ func TestPrivilegedRebootRecovery(t *testing.T) {
 	if err := fresh.InitializeRuntime(spec); err != nil {
 		t.Fatal(err)
 	}
-	if err := fresh.Readiness(); err != nil || len(fresh.bundle.maps) != len(socketMapSpecs(SocketCapacity)) || len(fresh.tracing) != 8 {
+	if err := fresh.Readiness(); err != nil || len(fresh.bundle.maps) != len(socketMapSpecs(SocketCapacity)) || len(fresh.tracing) != len(managedTracingHooks) {
 		t.Fatalf("fresh graph could not be installed after explicit recovery: %v", err)
 	}
 	fresh.Close()

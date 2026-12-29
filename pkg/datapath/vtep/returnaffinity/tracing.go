@@ -15,9 +15,11 @@ import (
 )
 
 // Install cleanup before producers. Drain/disable removes in reverse order.
-var timewaitHooks = []string{
+var managedTracingHooks = []string{
+	// TIME-WAIT ownership and packet lifetime.
 	"vtep_tw_destroy", "tw_packet_release", "tw_ack_exit",
 	"tw_packet_created", "vtep_tw_transfer", "tw_ack_enter",
+	// SYN-cookie child and response handoff.
 	"ck_child_created", "ck_synack_created",
 }
 
@@ -31,7 +33,7 @@ func (c *Controller) tracingPath(name string) string {
 func (c *Controller) installTracing(coll *ebpf.Collection, restore bool) error {
 	kernel, err := btf.LoadKernelSpec()
 	if err != nil {
-		return fmt.Errorf("TIME-WAIT requires kernel BTF: %w", err)
+		return fmt.Errorf("VTEP requires kernel BTF: %w", err)
 	}
 	handle, err := btf.FindHandle(func(info *btf.HandleInfo) bool { return info.IsVmlinux() })
 	if err != nil {
@@ -46,11 +48,11 @@ func (c *Controller) installTracing(coll *ebpf.Collection, restore bool) error {
 		return err
 	}
 	c.tracing = make(map[string]link.Link)
-	for _, name := range timewaitHooks {
+	for _, name := range managedTracingHooks {
 		program := coll.Programs[name]
 		spec := c.runtimeProgramSpec(name)
 		if program == nil || spec == nil {
-			return fmt.Errorf("missing TIME-WAIT tracing program %s", name)
+			return fmt.Errorf("missing VTEP tracing program %s", name)
 		}
 		var l link.Link
 		if restore {
@@ -74,7 +76,7 @@ func (c *Controller) installTracing(coll *ebpf.Collection, restore bool) error {
 			tr := info.Tracing()
 			if tr == nil || ebpf.AttachType(tr.AttachType) != spec.AttachType ||
 				uint32(tr.TargetBtfId) != uint32(targetID) || tr.TargetObjectId != uint32(kinfo.ID) {
-				return fmt.Errorf("TIME-WAIT tracing target changed: %s", name)
+				return fmt.Errorf("VTEP tracing target changed: %s", name)
 			}
 			old, err := ebpf.NewProgramFromID(info.Program)
 			if err != nil {
@@ -88,7 +90,7 @@ func (c *Controller) installTracing(coll *ebpf.Collection, restore bool) error {
 		} else {
 			l, err = link.AttachTracing(link.TracingOptions{Program: program})
 			if err != nil {
-				return fmt.Errorf("attach TIME-WAIT %s: %w", name, err)
+				return fmt.Errorf("attach VTEP %s: %w", name, err)
 			}
 			c.tracing[name] = l
 			if err := l.Pin(c.tracingPath(name)); err != nil {
@@ -133,20 +135,20 @@ func (c *Controller) checkTracingPins() error {
 	if err := c.bundle.checkPins(filepath.Join(c.cfg.Pins, "maps")); err != nil {
 		return err
 	}
-	for _, name := range timewaitHooks {
+	for _, name := range managedTracingHooks {
 		held := c.tracing[name]
 		if held == nil {
-			return fmt.Errorf("missing managed TIME-WAIT hook %s", name)
+			return fmt.Errorf("missing managed VTEP hook %s", name)
 		}
 		pin, err := link.LoadPinnedLink(c.tracingPath(name), nil)
 		if err != nil {
-			return fmt.Errorf("TIME-WAIT hook pin lost: %s: %w", name, err)
+			return fmt.Errorf("VTEP hook pin lost: %s: %w", name, err)
 		}
 		a, ae := held.Info()
 		b, be := pin.Info()
 		pin.Close()
 		if ae != nil || be != nil || a.ID != b.ID || a.Program != b.Program {
-			return fmt.Errorf("managed TIME-WAIT hook identity changed: %s", name)
+			return fmt.Errorf("managed VTEP hook identity changed: %s", name)
 		}
 	}
 	return nil
@@ -167,8 +169,8 @@ func (c *Controller) failRuntime(err error) {
 // Caller has proved all selected namespace bindings and veths drained and owns
 // the controller lease. Stop producers before cleanup, then remove the graph.
 func (c *Controller) removeDrainedRuntime() error {
-	for i := len(timewaitHooks) - 1; i >= 0; i-- {
-		if err := os.Remove(c.tracingPath(timewaitHooks[i])); err != nil && !missing(err) {
+	for i := len(managedTracingHooks) - 1; i >= 0; i-- {
+		if err := os.Remove(c.tracingPath(managedTracingHooks[i])); err != nil && !missing(err) {
 			return err
 		}
 	}

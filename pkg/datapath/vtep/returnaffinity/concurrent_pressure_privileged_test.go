@@ -32,7 +32,7 @@ func TestPrivilegedControllerRestartUnderPressure(t *testing.T) {
 		}
 		linkIDs[name] = info.ID
 	}
-	if len(mapIDs) != len(socketMapSpecs(SocketCapacity)) || len(linkIDs) != 8 {
+	if len(mapIDs) != len(socketMapSpecs(SocketCapacity)) || len(linkIDs) != len(managedTracingHooks) {
 		t.Fatal("incomplete canonical graph")
 	}
 	maps := map[string]*ebpf.Map{}
