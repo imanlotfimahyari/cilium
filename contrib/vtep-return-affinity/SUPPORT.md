@@ -1,3 +1,4 @@
+<!-- This file was not reviewed by a human before submission. -->
 
 # Current VTEP return-affinity support and validation
 
@@ -9,7 +10,9 @@ only their named checkpoints.
 
 Integration snapshot: upstream `a6620aa8fede33c2e245ab3d35f39b992047518a`,
 29 December 2026, on `experimental/vtep-return-affinity-lab-v29`.
-The Geneve packet cases are covered by isolated Debian and AL2023 VM fixtures.
+Earlier Geneve packet evidence is from isolated Debian and AL2023 VM fixtures.
+Schema 6 changes Service ownership on both overlays. Re-run all packet cases
+before using this revision; prior results are not validation of the new paths.
 This is an experimental, default-off personal-fork feature.
 
 ## Implementation and evidence
@@ -20,7 +23,9 @@ This is an experimental, default-off personal-fork feature.
 | Direct-pod IPv4/TCP over Geneve | Uses the same exact peer and VNI checks on the Geneve overlay with DSR disabled | Two-peer Linux Geneve fixture on Debian 6.12.117 and the exact AL2023 build. BIG-IP and Kubernetes validation pending |
 | Geneve to a TCP LoadBalancer VIP with a local backend | Cilium selects the backend. The ingress node applies DNAT and SNAT. The backend's reply restores the VIP and client tuple and returns to the exact ingress peer | Linux Geneve fixture with two peers sharing the same client tuple |
 | Geneve to a TCP LoadBalancer VIP with a remote backend | The ingress node relays the translated traffic with verified external-peer metadata. The backend replies through the same ingress node | Two-node Linux Geneve fixture with real tunnel packets and Cilium endpoint policy |
-| Service tenant ingress policy | Optional fixed Cilium policy identity per exact peer, applied after local binding or remote relay verification | Isolated packet fixtures cover overlapping client tuples and per-tenant policy denial. Kubernetes policy selector deployment is pending |
+| VXLAN to an IPv4/TCP LoadBalancer VIP | Local reverse NAT or remote relay via the ingress node; SNAT and Cluster traffic policy required | Implemented, privileged local and remote tests pending |
+| Service SYN cookies | Exact peer and Service origin checked at issuance, ACK, child and reply on both overlays | Forced-cookie tests added, kernel and restart runs pending |
+| Service tenant ingress policy | Optional user-reserved Cilium policy identity per exact peer, applied after local binding or remote relay verification | Isolated packet fixtures cover overlapping client tuples and per-tenant policy denial. Kubernetes policy selector deployment is pending |
 | Service binding reclamation | Collector removes unanswered SYNs and acknowledged bidirectional FIN closes after a 120-second quiet period. Active bindings have no idle eviction | Isolated fixtures exercise both eligible states and preserve active traffic. Production churn and delayed-packet bounds remain unmeasured |
 | AF_INET and AF_INET6 listeners accepting IPv4 | Present; both mapped addresses checked against kernel IPv4 fields | Tested in isolated fixtures; IPv6 forwarding is outside scope |
 | TIME-WAIT pure IPv4 ACK replies | Present; exact socket-incarnation transfer and one-time packet proof | Tested with queued ACKs, tuple reuse, policy/CT, duplicates and GC under the reviewed buffering contract |
@@ -44,11 +49,11 @@ respective checkpoints.
 | Kernel/architecture | x86_64 only: exact Ubuntu builds `6.8.0-31-generic`, `6.12.0-061200-generic`, and AL2023 build `6.12.115-140.210.amzn2023.x86_64`; cgroup v2, BTF/fentry/fexit and required BPF helpers |
 | SYN-cookie timing | Exactly `CONFIG_HZ=1000` on the two Ubuntu builds and `CONFIG_HZ=100` on the named AL2023 build; expected BTF signatures and config from `/proc/config.gz`, `/lib/modules/<release>/config` or `/boot/config-<release>` |
 | AL2023 | The exact build listed here passed isolated kernel/controller/packet and full-daemon lifecycle validation; no EKS/CNI execution, no blanket AL2023 support |
-| Datapath | Direct-pod IPv4/TCP over VXLAN or Geneve. IPv4/TCP LoadBalancer VIPs over Geneve with `externalTrafficPolicy: Cluster`. Use IPv4 underlay, veth/TCX, BPF host routing and kube-proxy replacement. Disable DSR with Geneve |
+| Datapath | Direct-pod IPv4/TCP over VXLAN or Geneve. IPv4/TCP LoadBalancer VIPs over Geneve or VXLAN with `externalTrafficPolicy: Cluster`. Use IPv4 underlay, veth/TCX, BPF host routing and kube-proxy replacement. Disable DSR on both overlays |
 | Selection | Newly created eligible synchronous CNI endpoints; recreate existing pods to opt in; install hooks before listening |
 | Peers | Exact configured outer IP/tunnel MAC pairs; client ranges separate from node/pod/Service ranges; underlay must enforce trusted origins |
 | Configuration lifecycle | Startup-only flag; explicit agent rollout; peers frozen while active; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
-| State compatibility | Canonical map schema 5 and journal format 2. Drain and disable schema 4 with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
+| State compatibility | Canonical map schema 6 and journal format 2. Drain and disable schema 5 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
 
 Exact peer matching relies on trusted underlay origins. Configure underlay
 source enforcement for the admitted external endpoints and cluster node peers.
@@ -56,16 +61,32 @@ source enforcement for the admitted external endpoints and cluster node peers.
 Both backend placements see the ingress Cilium router IP as the TCP client.
 Service source ranges use the original client IP before NAT. Pod ingress
 policy defaults to WORLD. To distinguish tenants, configure identical
-`fixed-identity-mapping` and `vtep-service-peer-identities` assignments on
+`vtep-service-peer-identities` entries (`peerIPv4=ID=vtep-tenant-name`) on
 participating nodes. Apply the tenant policies before enabling the mapping.
 The peer mapping must cover every exact VTEP. Multiple peers may share one
 tenant identity. A policy selects the identity using `reserved:vtep-tenant-*`
 labels. Tenant labels need unique numeric IDs from 128 through 255.
 The backend derives the identity from the peer mapping after validating the
-local binding or the remote relay. Tenant IDs are rejected on ingress Geneve
-VNIs. Direct-pod traffic retains its existing policy identity. Fixed identity
-mapping is deprecated in the upstream version used here and needs a
-replacement before rebasing to a version that removes it.
+local binding or the remote relay. Tenant IDs are rejected on ingress tunnel
+VNIs. Direct-pod traffic retains its existing policy identity. After draining
+the old runtime, remove these tenants from `fixed-identity-mapping` and append
+each existing label to its peer assignment. Conflicting legacy IDs and labels
+abort startup. The daemon still uses Cilium's user-reserved identity registry;
+this does not allocate dynamic identities or isolate identical direct tuples.
+
+Geneve relays use a tunnel option. VXLAN relays use the inner source MAC
+(tag 0x5e, one-byte expected identity, four-byte peer IPv4) between nodes only.
+The overlay checks the WORLD VNI, exact sending node against the router IP
+cache, reserved source port and configured peer/identity before local L2
+rewrite. The endpoint checks the node again before accepting the peer from
+CB_3. The marker is not authentication: isolate the underlay, trust only
+participating nodes and prevent source spoofing. Do not use intermediaries
+that rewrite inner MACs. Peer encodings colliding with local/remote delivery
+or L7 metadata markers are rejected. No mixed-version relays.
+
+The Service cookie ledger adds eight bytes per entry (32 KiB at capacity,
+excluding allocator overhead). A different origin or peer with the same
+cookie evidence conflicts; Service replies cannot take direct encapsulation.
 
 Reserve TCP ports 10000–19999 on each participating node's Cilium IPv4 router
 address for this experiment. Keep other listeners, source port allocators and
@@ -88,9 +109,9 @@ survive a compatible agent restart. Collection pauses during agent outages.
 
 | Area | Limit |
 | --- | --- |
-| Service shapes | ClusterIP, NodePort, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, original client IP at the backend, general NAT, Service forwarding over VXLAN, UDP/SCTP and DSR |
+| Service shapes | ClusterIP, NodePort, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, original client IP at the backend, general NAT, UDP/SCTP and DSR |
 | Network integrations | netkit, endpoint routes, IPv6, IPsec/WireGuard, proxies/ztunnel, ClusterMesh Service relays and peer failover |
-| TCP paths | Native/ordinary-cluster and Service SYN-cookie handshakes, SYN payload/TFO and general socketless data/reset replies |
+| TCP paths | Native/ordinary-cluster SYN-cookie handshakes, SYN payload/TFO and general socketless data/reset replies |
 | Packet forms/buffering | IP options/fragments and arbitrary neighbor buffering/cloning/offload combinations outside the reviewed proof path |
 | Tuple isolation | Direct delivery of simultaneous identical TCP tuples to one network namespace still requires separate tenant edges or other tuple separation. The Service SNAT path gives identical external tuples distinct backend source ports |
 | Unknown ownership | Drop without prefix/tuple-based fallback; unsupported paths or lost proof can fail connections |
@@ -161,7 +182,7 @@ cc -Wall -Werror contrib/vtep-return-affinity/tests/service_gc.c -o /tmp/vtep-gc
 1. Build/run the matching full agent/operator images in a disposable EKS deployment
    pinned to the reviewed kernel. Execute real CNI, normal identities/policy,
    cross-node/external-peer traffic, restart and replacement. Validate the
-   Geneve VIP cases with the actual BIG-IP, chart and cluster topology.
+   Geneve and VXLAN VIP cases with the actual BIG-IP, chart and cluster topology.
 2. Exercise node reboot, rolling upgrades, interrupted upgrades and explicitly
    supported older-binary recovery with documented operational procedures.
 3. Measure native throughput, latency, handshake rate, CPU/memory and pressure

@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: Apache-2.0
 # Copyright Authors of Cilium
+# This file was not reviewed by a human before submission.
 """Render tests for the fork-only default-off experiment; no cluster access."""
 import json
 import os
@@ -69,6 +70,16 @@ class HelmAffinityTests(unittest.TestCase):
         text = self.render(self.enabled()).stdout
         self.assertEqual(text.count(FLAG+":"), 1)
         self.assertEqual(yaml.safe_load(text)["data"][FLAG], "true")
+
+    def test_vxlan_tenant_config(self):
+        peers = "192.0.2.1=128=vtep-tenant-a,192.0.2.2=129=vtep-tenant-b"
+        values = self.enabled() | {"tunnelProtocol": "vxlan", "extraConfig": {"vtep-service-peer-identities": peers}}
+        config = yaml.safe_load(self.render(values).stdout)["data"]
+        self.assertEqual(config["vtep-service-peer-identities"], peers)
+        self.assertNotIn("fixed-identity-mapping", config)
+        result = self.render(values | {"loadBalancer": {"mode": "dsr"}}, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("requires DSR to be disabled", result.stderr)
 
     def test_geneve_ipv4_requires_snat_mode(self):
         values = self.enabled()

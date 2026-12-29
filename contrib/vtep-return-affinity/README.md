@@ -1,3 +1,4 @@
+<!-- This file was not reviewed by a human before submission. -->
 
 # Experimental IPv4/TCP tunnel return affinity
 
@@ -34,19 +35,18 @@ peer's Geneve UDP port and world VNI (2). Keep DSR disabled. Drain selected
 pods before switching protocols. The live fixture exercises two Linux
 Geneve peers using real kernel tunnel metadata and Cilium endpoint programs.
 
-The same Geneve ingress can send IPv4/TCP to a routable LoadBalancer VIP
+Experimental Geneve and VXLAN ingress can send IPv4/TCP to a routable LoadBalancer VIP
 with `externalTrafficPolicy: Cluster`. The ingress node performs DNAT and
 SNAT for either backend placement. A remote backend returns traffic through
 that node before the reply goes back to the original peer. The router port
 reservation, capacity bound and upgrade steps are in [SUPPORT.md](SUPPORT.md).
 
-To distinguish tenants at pod ingress policy, assign fixed identities to
+To distinguish tenants at pod ingress policy, assign user-reserved identities to
 the exact configured external peers. Example Helm values for two peers:
 
 ```yaml
 extraConfig:
-  fixed-identity-mapping: "128=vtep-tenant-a,129=vtep-tenant-b"
-  vtep-service-peer-identities: "192.0.2.1=128,192.0.2.2=129"
+  vtep-service-peer-identities: "192.0.2.1=128=vtep-tenant-a,192.0.2.2=129=vtep-tenant-b"
 ```
 
 For selected backend workloads, a `CiliumNetworkPolicy` ingress rule can
@@ -77,7 +77,7 @@ remove an enabled legacy `extraConfig` key.
 | --- | --- |
 | `bpf/lib/vtep_return_socket.h` | Policy-approved SYN admission, exact request binding, immutable socket ownership and lifetime-safe cleanup |
 | `bpf/lib/vtep_return_core.h`, `bpf_lxc.c` | Admission after ingress policy and return selection after ordinary egress policy/CT |
-| `bpf/lib/vtep_return_service.h`, `bpf_overlay.c` | Geneve VIP translation, exact node relay checks, tenant policy identity and return to the original peer |
+| `bpf/lib/vtep_return_service.h`, `bpf_overlay.c` | VXLAN and Geneve VIP translation, exact node relay checks, tenant policy identity and return to the original peer |
 | `bpf/lib/vtep_return_service_state.h` | TCP opening and close tracking, quiet-period reservations and paired Service binding collection |
 | `bpf/lib/vtep_return_cookie*.h` | Trusted cookie handshake ledger, exact child/packet proofs, replay/collision guard and expiry |
 | `bpf/lib/vtep_return_timewait*.h` | Exact TIME-WAIT incarnation transfer/destruction, queued ACK proof and GC |
@@ -145,5 +145,5 @@ markers. Privileged cases skip outside that environment; never report those
 skips as fresh packet/verifier/lifecycle passes. For the VIP tests, supply
 `--service-core-object socket_service_core.o --service-overlay-object service_overlay.o`
 from the focused compile and use
-`--live-test-run '^TestPrivilegedGeneve(LocalService|RemoteService)$'`.
+`--live-test-run '^TestPrivileged(Geneve|VXLAN)(LocalService|RemoteService)$'`.
 Real cluster and native measurements remain gates in [SUPPORT.md](SUPPORT.md).
