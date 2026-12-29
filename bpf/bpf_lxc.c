@@ -762,7 +762,8 @@ lxc_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, enum ct_statu
 	int l4_off = ETH_HLEN + ipv4_hdrlen(ip4);
 	int ret;
 
-	if (ip4->protocol != IPPROTO_TCP || ip4->daddr != CONFIG(router_ipv4).be32)
+	if ((ip4->protocol != IPPROTO_TCP && ip4->protocol != IPPROTO_UDP) ||
+	    ip4->daddr != CONFIG(router_ipv4).be32)
 		return CTX_ACT_OK;
 	if (ipfrag_is_fragment(fraginfo))
 		return DROP_FRAG_NOSUPPORT;
@@ -773,12 +774,16 @@ lxc_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, enum ct_statu
 	if (!vtep_service_port4(reply.router_port))
 		return CTX_ACT_OK;
 
+	binding = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
+	/* Unrelated UDP to the router must retain its ordinary path. */
+	if (ip4->protocol == IPPROTO_UDP &&
+	    (!binding || binding->request.protocol != IPPROTO_UDP))
+		return CTX_ACT_OK;
 	if (ip4->ihl != 5 || ct_status != CT_REPLY || !ct_state->from_tunnel ||
 	    ct_state->node_port || ct_state->rev_nat_index ||
 	    ct_state->nat_port || ct_state->proxy_redirect)
 		return DROP_INVALID;
-	binding = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
-	if (!binding || binding->backend_node)
+	if (!binding || binding->backend_node || binding->request.protocol != ip4->protocol)
 		return DROP_NAT_NO_MAPPING;
 #ifndef ENABLE_VTEP_RETURN_SOCKET_AFFINITY
 	return DROP_INVALID;
@@ -786,9 +791,11 @@ lxc_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, enum ct_statu
 	__be32 peer;
 	bool service;
 
-	ret = vtep_core_reply_peer4(ctx, &peer, &service);
-	if (IS_ERR(ret) || !service || peer != binding->request.peer)
-		return DROP_INVALID;
+	if (ip4->protocol == IPPROTO_TCP) {
+		ret = vtep_core_reply_peer4(ctx, &peer, &service);
+		if (IS_ERR(ret) || !service || peer != binding->request.peer)
+			return DROP_INVALID;
+	}
 	return vtep_service_reverse4(ctx, &tuple, &reply, l4_off,
 				     bpf_ntohs(ip4->tot_len) - ipv4_hdrlen(ip4), binding, trace);
 #endif

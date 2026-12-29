@@ -11,6 +11,7 @@ import (
 	"log/slog"
 	"net"
 	"net/netip"
+	"os"
 	"testing"
 	"time"
 
@@ -38,6 +39,11 @@ type serviceFrontend struct {
 }
 
 func serviceCases(t *testing.T, geneve, remote bool) {
+	if !remote {
+		t.Run("UDP-local", func(t *testing.T) {
+			localService(t, geneve, false, serviceFrontend{"UDP", 1<<5 | 1<<6, 1 << 11})
+		})
+	}
 	for _, frontend := range []serviceFrontend{
 		{"LoadBalancer", 1<<5 | 1<<6, 0},
 		{"NodePort", 1<<1 | 1<<6, 1 << 9},
@@ -78,7 +84,11 @@ func localService(t *testing.T, geneve, cookies bool, frontend serviceFrontend) 
 	f := newHandoffListenerFixtureWithTunnel(t, tcpModeObject(t, "VTEP_RETURN_SERVICE_CORE_OBJECT"), false, geneve)
 	overlay := attachServiceOverlay(t, f, router, geneve)
 	vip := netip.MustParseAddr("203.0.113.200")
-	putService(t, frontend.flags, overlay, vip, 8443, [4]byte(f.pod.ip.To4()))
+	proto := u8proto.TCP
+	if frontend.name == "UDP" {
+		proto = u8proto.UDP
+	}
+	putService(t, proto, frontend.flags, overlay, vip, 8443, [4]byte(f.pod.ip.To4()))
 	registerServicePod(t, f, overlay)
 	exerciseService(t, cookies, frontend, f, f, overlay, overlay, router, vip)
 }
@@ -105,7 +115,7 @@ func remoteService(t *testing.T, geneve, cookies bool, frontend serviceFrontend)
 	putServiceIPCache(t, backendOverlay, router, entryPeer, 6)
 	putServiceIPCache(t, backend.collection, router, entryPeer, 6) // remote-node
 	vip := netip.MustParseAddr("203.0.113.200")
-	putService(t, frontend.flags, ingressOverlay, vip, 8443, backendIP.As4())
+	putService(t, u8proto.TCP, frontend.flags, ingressOverlay, vip, 8443, backendIP.As4())
 	exerciseService(t, cookies, frontend, entry, backend, ingressOverlay, backendOverlay, router, vip)
 }
 
@@ -175,6 +185,10 @@ func checkServicePeers(t *testing.T, frontend serviceFrontend, entry, backend *h
 		if err := policy.Update(key, [12]byte{}, ebpf.UpdateAny); err != nil {
 			t.Fatal(err)
 		}
+	}
+	if frontend.name == "UDP" {
+		checkLocalUDP(t, entry, entryOverlay, router, vip)
+		return
 	}
 	var ports [2]int
 	var clients, servers [2]*net.TCPConn
@@ -491,10 +505,10 @@ func attachServiceOverlay(t *testing.T, f *handoffFixture, router netip.Addr, ge
 	return overlay
 }
 
-func putService(t *testing.T, lbFlags uint8, overlay *ebpf.Collection, vip netip.Addr, port uint16, backend [4]byte) {
+func putService(t *testing.T, proto u8proto.U8proto, lbFlags uint8, overlay *ebpf.Collection, vip netip.Addr, port uint16, backend [4]byte) {
 	t.Helper()
 	svc := overlay.Maps["cilium_lb4_services_v2"]
-	key := lbmaps.Service4Key{Address: vip.As4(), Port: wire16(port), Proto: uint8(u8proto.TCP)}
+	key := lbmaps.Service4Key{Address: vip.As4(), Port: wire16(port), Proto: uint8(proto)}
 	if err := svc.Update(key, lbmaps.Service4Value{Count: 1, RevNat: 1, Flags: lbFlags}, ebpf.UpdateAny); err != nil {
 		t.Fatal(err)
 	}
@@ -503,7 +517,87 @@ func putService(t *testing.T, lbFlags uint8, overlay *ebpf.Collection, vip netip
 		t.Fatal(err)
 	}
 	if err := overlay.Maps["cilium_lb4_backends_v3"].Update(uint32(1),
-		lbmaps.Backend4ValueV3{Address: backend, Port: wire16(8080), Proto: u8proto.TCP}, ebpf.UpdateAny); err != nil {
+		lbmaps.Backend4ValueV3{Address: backend, Port: wire16(8080), Proto: proto}, ebpf.UpdateAny); err != nil {
 		t.Fatal(err)
+	}
+}
+
+// Both network namespaces send from the same IP:port. A connected UDP
+// socket also rejects a reply whose source has not been restored to the VIP.
+func checkLocalUDP(t *testing.T, f *handoffFixture, overlay *ebpf.Collection, router, vip netip.Addr) {
+	t.Helper()
+	var server *net.UDPConn
+	if err := f.podNS.Do(func() error {
+		var err error
+		server, err = net.ListenUDP("udp4", &net.UDPAddr{IP: f.pod.ip, Port: 8080})
+		return err
+	}); err != nil {
+		t.Fatal(err)
+	}
+	defer server.Close()
+	dial := func(i, port int) *net.UDPConn {
+		var client *net.UDPConn
+		if err := f.peerNS[i].Do(func() error {
+			var err error
+			client, err = net.DialUDP("udp4", &net.UDPAddr{IP: net.ParseIP("203.0.113.9"), Port: port}, &net.UDPAddr{IP: vip.AsSlice(), Port: 8443})
+			return err
+		}); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { client.Close() })
+		return client
+	}
+	exchange := func(c *net.UDPConn, b byte) int {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		if err := server.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.SetDeadline(deadline); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := c.Write([]byte{b}); err != nil {
+			t.Fatal(err)
+		}
+		var buf [8]byte
+		n, src, err := server.ReadFromUDP(buf[:])
+		if err != nil || n != 1 || buf[0] != b || !src.IP.Equal(net.IP(router.AsSlice())) {
+			t.Fatalf("UDP ingress and translation failed: %v", err)
+		}
+		if _, err := server.WriteToUDP([]byte{b + 1}, src); err != nil {
+			t.Fatal(err)
+		}
+		if n, err = c.Read(buf[:]); err != nil || n != 1 || buf[0] != b+1 {
+			t.Fatalf("wrong UDP return path: %v", err)
+		}
+		return src.Port
+	}
+	a, b := dial(0, 46200), dial(1, 46200)
+	first := exchange(a, 1)
+	if exchange(b, 3) == first {
+		t.Fatal("UDP tenants shared a translated tuple")
+	}
+	peers := overlay.Maps["cilium_vtep_peers4"]
+	k := wireIP(f.under[0].ip)
+	var v [8]byte
+	if err := peers.Lookup(k, &v); err != nil {
+		t.Fatal(err)
+	}
+	binary.NativeEndian.PutUint16(v[6:], binary.NativeEndian.Uint16(v[6:])|1<<8)
+	if err := peers.Update(k, v, ebpf.UpdateExist); err != nil {
+		t.Fatal(err)
+	}
+	if exchange(a, 5) != first {
+		t.Fatal("drain replaced existing UDP reservation")
+	}
+	if _, err := dial(0, 46201).Write([]byte{7}); err != nil {
+		t.Fatal(err)
+	}
+	if err := server.SetReadDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
+		t.Fatal(err)
+	}
+	var buf [8]byte
+	if _, _, err := server.ReadFromUDP(buf[:]); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("UDP admission during drain: %v", err)
 	}
 }

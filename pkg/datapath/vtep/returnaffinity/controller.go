@@ -32,6 +32,7 @@ const (
 	peerDrain     uint16 = 1 << 8
 	PeerNodePort  uint16 = 1 << 9
 	PeerClusterIP uint16 = 1 << 10
+	PeerUDP       uint16 = 1 << 11
 )
 
 func validServiceMax(n uint32) bool { return n >= 256 && n <= 65536 }
@@ -182,7 +183,7 @@ func (c *Controller) ConfigurePeers(peers []Peer) error {
 	peers = slices.Clone(peers)
 	slices.SortFunc(peers, func(a, b Peer) int { return bytes.Compare(a.Address[:], b.Address[:]) })
 	for i, p := range peers {
-		if p.ServiceIdentity > 255 || p.ServiceFlags & ^(PeerNodePort|PeerClusterIP) != 0 || p.Address == [4]byte{} || p.MAC == [6]byte{} || p.MAC[0]&1 != 0 ||
+		if p.ServiceIdentity > 255 || p.ServiceFlags & ^(PeerNodePort|PeerClusterIP|PeerUDP) != 0 || p.Address == [4]byte{} || p.MAC == [6]byte{} || p.MAC[0]&1 != 0 ||
 			(i > 0 && p.Address == peers[i-1].Address) {
 			return fmt.Errorf("invalid or ambiguous exact VTEP peer")
 		}

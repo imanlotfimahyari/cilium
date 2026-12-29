@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 
 #pragma once
 
@@ -15,7 +16,8 @@ struct vtep_service_request4 {
 	__be16 client_port;
 	__be16 vip_port;
 	__be16 backend_port;
-	__u16 pad;
+	__u8 protocol;
+	__u8 pad;
 };
 
 struct vtep_service_reply4 {

@@ -47,7 +47,7 @@ type socketSchema struct {
 	Magic      uint64
 }
 
-var currentSocketSchema = socketSchema{Version: 7, ServiceMax: 4096, Magic: 0x56544550534f434b}
+var currentSocketSchema = socketSchema{Version: 8, ServiceMax: 4096, Magic: 0x56544550534f434b}
 
 // SocketBundle owns descriptors, not socket lifetimes. Closing it preserves all
 // pins and actual kernel map identities. The caller must serialize controllers

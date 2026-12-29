@@ -2843,6 +2843,8 @@ vtep:
     serviceMapMax: 4096
     # -- Exact configured gateway IPv4 addresses to stop admitting on agent restart.
     drainingPeers: []
+    # -- Local IPv4 UDP LoadBalancer only. Every distinct tuple reserves capacity until drain.
+    udp: false
     # -- Permit routable IPv4 TCP NodePort frontends with Cluster traffic policy.
     nodePort: false
     # -- Permit externally routable IPv4 TCP ClusterIPs. Requires bpf.lbExternalClusterIP.

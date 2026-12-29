@@ -11,7 +11,7 @@ only their named checkpoints.
 Integration snapshot: upstream `a6620aa8fede33c2e245ab3d35f39b992047518a`,
 29 December 2026, on `experimental/vtep-return-affinity-lab-v29`.
 Earlier Geneve packet evidence is from isolated Debian and AL2023 VM fixtures.
-Schema 7 adds configurable Service capacity, drain controls and event counters. Re-run all packet cases
+Schema 8 distinguishes Service requests by transport protocol. Re-run all packet cases
 before using this revision; prior results are not validation of the new paths.
 This is an experimental, default-off personal-fork feature.
 
@@ -25,6 +25,7 @@ This is an experimental, default-off personal-fork feature.
 | Geneve to a TCP LoadBalancer VIP with a remote backend | The ingress node relays the translated traffic with verified external-peer metadata. The backend replies through the same ingress node | Two-node Linux Geneve fixture with real tunnel packets and Cilium endpoint policy |
 | VXLAN to an IPv4/TCP LoadBalancer VIP | Local reverse NAT or remote relay via the ingress node; SNAT and Cluster traffic policy required | Implemented, privileged local and remote tests pending |
 | Routable NodePort and ClusterIP | Separate opt-ins; IPv4 TCP, Cluster traffic policy and normal routability checks only | Synthetic frontend fixtures added; real reconciler, policy and network tests pending |
+| Local IPv4 UDP LoadBalancer | Opt-in with protocol-specific forward keys, exclusive router ports, policy and reply CT validation | Two-peer VXLAN and Geneve tests added, kernel runs pending |
 | Service SYN cookies | Exact peer and Service origin checked at issuance, ACK, child and reply on both overlays | Forced-cookie tests added, kernel and restart runs pending |
 | Service tenant ingress policy | Optional user-reserved Cilium policy identity per exact peer, applied after local binding or remote relay verification | Isolated packet fixtures cover overlapping client tuples and per-tenant policy denial. Kubernetes policy selector deployment is pending |
 | Service binding reclamation | Collector removes unanswered SYNs, unconfirmed SYN-ACKs and acknowledged bidirectional FIN closes after a 120-second quiet period. Active bindings have no idle eviction | Isolated fixtures exercise both eligible states and preserve active traffic. Production churn and delayed-packet bounds remain unmeasured |
@@ -54,7 +55,7 @@ respective checkpoints.
 | Selection | Newly created eligible synchronous CNI endpoints; recreate existing pods to opt in; install hooks before listening |
 | Peers | Exact configured outer IP/tunnel MAC pairs; client ranges separate from node/pod/Service ranges; underlay must enforce trusted origins |
 | Configuration lifecycle | Startup-only flag; explicit agent rollout; peer admission can pause on restart; identity, MAC and address remain frozen; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
-| State compatibility | Canonical map schema 7 and journal format 2. Drain and disable schema 6 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
+| State compatibility | Canonical map schema 8 and journal format 2. Drain and disable schema 7 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
 
 Exact peer matching relies on trusted underlay origins. Configure underlay
 source enforcement for the admitted external endpoints and cluster node peers.
@@ -104,10 +105,11 @@ Only apply them with the patched agent and existing prerequisites above.
 | --- | --- | --- |
 | `serviceMapMax` | 4096 | 256–65536 entries in **each** non-evicting Service map. Resize only after draining and disabling with the old configuration. The schema records the size and restore checks both maps. |
 | `drainingPeers` | [] | List of exact configured peers. Roll the agent to stop new Service reservations and direct inbound SYN admissions. Existing bindings still forward. Remove from this list and restart to resume. |
+| `udp` | false | IPv4 UDP LoadBalancer with a local backend only; no automatic expiry. Reserve UDP ports 10000–19999 on the router as well. |
 | `nodePort` | false | Allow routable NodePort entries in the Cilium LB map. Does not advertise node addresses. |
 | `clusterIP` | false | Only externally routable ClusterIP entries. Requires `bpf.lbExternalClusterIP=true`, which also affects ordinary external traffic cluster-wide. Do not enable solely for a tenant without assessing that exposure. |
 
-Keep both frontend permissions consistent across nodes. Changing them requires
+Keep all frontend permissions consistent across nodes. Changing them requires
 drain/disable. Draining is an admission gate, not evidence that sockets closed.
 It cannot retarget sessions, replicate state or change membership. Apply it on
 all ingress nodes, verify the rollout and drain workloads before editing peers.
@@ -116,7 +118,16 @@ A Service map increase does not increase the 10,000 translated ports per
 router/backend tuple. Eight random attempts can fail before full occupancy.
 Large maps also increase memory and the time needed to scan them.
 
-An unanswered SYN or SYN-ACK expires after 120 seconds of quiet.
+UDP has **no idle eviction**. Each distinct translated UDP request, even
+one denied later by backend policy, can reserve one slot in both shared maps
+until drain and disable. High source-port churn can therefore exhaust TCP
+admission too. Use only bounded, trusted lab workloads. A remote backend
+selection is rejected, not retried locally. Use a single ingress node with
+only local backends. UDP requires an existing reply CT verdict, an exact
+port reservation and matching protocol. It does not use TCP socket ownership.
+Stop senders and drain delayed datagrams before resetting state.
+
+For TCP, an unanswered SYN or SYN-ACK expires after 120 seconds of quiet.
 The first client ACK at the expected sequence stops that expiry. This is
 conservative tracking, not proof the backend accepted the ACK. On
 an established flow, the collector requires both FINs and their matching
@@ -132,7 +143,7 @@ survive a compatible agent restart. Collection pauses during agent outages.
 
 | Area | Limit |
 | --- | --- |
-| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, original client IP at the backend, general NAT, UDP/SCTP and DSR |
+| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, original client IP at the backend, general NAT, remote or direct-pod UDP affinity, UDP NodePort/ClusterIP, SCTP and DSR |
 | Network integrations | netkit, endpoint routes, IPv6, IPsec/WireGuard, proxies/ztunnel, ClusterMesh Service relays and peer failover |
 | TCP paths | Native/ordinary-cluster SYN-cookie handshakes, SYN payload/TFO and general socketless data/reset replies |
 | Packet forms/buffering | IP options/fragments and arbitrary neighbor buffering/cloning/offload combinations outside the reviewed proof path |
@@ -186,7 +197,7 @@ With the experiment and agent metrics enabled, inspect:
   Check both service_nat maps. Zero indicates observed saturation, not drops.
 - `cilium_vtep_return_events_total{reason}`: existing kernel events including
   cookie_rejected, cookie_insert_failures, timewait_rejected and
-  packet_or_proof_insert_failures. Schema 7 also exports `drain_rejected`,
+  packet_or_proof_insert_failures. Schema 8 also exports `drain_rejected`,
   `unproven_reply`, `service_missing_binding` and `service_reservation_failed`.
   These count events, not unique connections. Reservation failures include
   port collisions and allocation failures. Never infer ownership from a counter.
