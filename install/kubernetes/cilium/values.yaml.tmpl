@@ -1,3 +1,4 @@
+# This file was not reviewed by a human before submission.
 
 # @schema
 # type: [null, string]
@@ -2868,6 +2869,14 @@ vtep:
   # examples/values-eks-vtep-affinity.yaml and examples/INSTALL-VTEP.md.
   # Current support contract: examples/SUPPORT-VTEP.md.
   experimentalReturnAffinity:
+    # -- Per-node forward and reverse Service map size. Resize only after draining and disabling.
+    serviceMapMax: 4096
+    # -- Exact configured gateway IPv4 addresses to stop admitting on agent restart.
+    drainingPeers: []
+    # -- Permit routable IPv4 TCP NodePort frontends with Cluster traffic policy.
+    nodePort: false
+    # -- Permit externally routable IPv4 TCP ClusterIPs. Requires bpf.lbExternalClusterIP.
+    clusterIP: false
     # -- Experimental IPv4/TCP VXLAN connection-specific return affinity for newly
     # created veth pods. Requires the patched agent, compatible kernel tracing,
     # TCX, BPF host routing and kube-proxy replacement. Drain selected pods before

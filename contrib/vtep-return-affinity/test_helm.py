@@ -71,6 +71,21 @@ class HelmAffinityTests(unittest.TestCase):
         self.assertEqual(text.count(FLAG+":"), 1)
         self.assertEqual(yaml.safe_load(text)["data"][FLAG], "true")
 
+    def test_service_controls(self):
+        values = self.enabled()
+        opts = values["vtep"]["experimentalReturnAffinity"]
+        opts.update(serviceMapMax=16384, nodePort=True, clusterIP=True, drainingPeers=["192.0.2.1"])
+        self.assertIn("requires bpf.lbExternalClusterIP", self.render(values, check=False).stderr)
+        values.setdefault("bpf", {})["lbExternalClusterIP"] = True
+        config = yaml.safe_load(self.render(values).stdout)["data"]
+        self.assertEqual(config["vtep-service-map-max"], "16384")
+        self.assertEqual(config["vtep-service-node-port"], "true")
+        self.assertEqual(config["vtep-service-cluster-ip"], "true")
+        self.assertEqual(config["vtep-draining-peers"], "192.0.2.1")
+        for size in (255, 65537):
+            opts["serviceMapMax"] = size
+            self.assertNotEqual(self.render(values, check=False).returncode, 0)
+
     def test_vxlan_tenant_config(self):
         peers = "192.0.2.1=128=vtep-tenant-a,192.0.2.2=129=vtep-tenant-b"
         values = self.enabled() | {"tunnelProtocol": "vxlan", "extraConfig": {"vtep-service-peer-identities": peers}}

@@ -1,3 +1,4 @@
+<!-- This file was not reviewed by a human before submission. -->
 
 # Operations, diagnostics and hook/map review
 
@@ -20,7 +21,7 @@ adopt another runtime, create missing maps, fix pins, run collection, or change
 configuration. It opens descriptors with kernel read-only flags, validates the
 complete v3 map bundle, walks bounded hash maps, and rechecks canonical map IDs
 and the schema after sampling. It outputs only map metadata, observed counts,
-and aggregate TIME-WAIT/cookie counters. Flow keys, peer addresses and map payloads are
+and aggregate TIME-WAIT, cookie, ownership and Service counters. Flow keys, peer addresses and map payloads are
 not emitted. Errors do not echo operator paths or raw lookup details.
 
 Exit codes: **0** complete sample with no observed full hash map; **2** complete
@@ -51,7 +52,7 @@ The diagnostic does not itself add packet-path counters or change schemas.
 
 ## Map review
 
-The v3 bundle has eighteen maps. All bounded transient ownership/proof maps are
+Schema 7 has 20 BPF maps plus one schema marker. All bounded transient ownership/proof maps are
 non-evicting hashes. Full capacity rejects new work; it must not retarget or
 evict surviving authority. These entry limits are not total kernel memory bounds.
 
@@ -63,6 +64,9 @@ evict surviving authority. These entry limits are not total kernel memory bounds
 | cilium_vtep_req4 | 4,096 | Kernel request binding; full prevents new handshake ownership |
 | cilium_vtep_sock4 | Per-socket storage | Established immutable ownership; kernel socket lifetime controls reclamation; allocation can fail |
 | cilium_vtep_peers4 | 64 | Exact peer configuration; capacity is not a tested scalability claim |
+| cilium_vtep_svc_fwd4 | 4,096 default | Exact peer and frontend request to translated port; new admissions fail on pressure |
+| cilium_vtep_svc_rev4 | Same as forward | Retains reverse reservations; pending and confirmed close deadlines, no established idle eviction |
+| cilium_vtep_svc_ids | 64 | Reject tenant identities supplied as tunnel identities |
 | vtep_tw_owners | 4,096 | Exact TIME-WAIT incarnation; failed transfer leaves replies without authority |
 | vtep_tw_stats | One array slot | Transfer/rejection/destruction counters |
 | tw_reply_scope | One slot per CPU | Nested ACK scope, not connection capacity |
@@ -73,7 +77,7 @@ evict surviving authority. These entry limits are not total kernel memory bounds
 | cilium_vtep_ck_ack4 | 4,096 | One-time post-policy ACK evidence; pressure refuses new handoffs |
 | vtep_ck_child4 | Per-socket storage | Temporary proof on the exact kernel-created child; allocation failure grants no ownership |
 | ck_output_packet | 4,096 | Exact cookie SYN-ACK skb evidence; released at actual skb teardown |
-| vtep_ck_stats | One array slot | Issued/bound/rejected and insertion-failure counters |
+| vtep_ck_stats | One array slot | Cookie, admission, reservation and unproven reply counters |
 | cilium_vtep_sock_schema | One array slot | Version/compatibility marker |
 
 Journal admission history is independently bounded to 8,192 memberships/ranges;

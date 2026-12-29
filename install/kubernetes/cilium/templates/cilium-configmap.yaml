@@ -1,3 +1,4 @@
+{{- /* This file was not reviewed by a human before submission. */ -}}
 {{- if and ( or (.Values.agent) (.Values.operator.enabled) .Values.clustermesh.useAPIServer) (not .Values.preflight.enabled) }}
 {{- /*  Default values with backwards compatibility */ -}}
 {{- $defaultBpfMapDynamicSizeRatio := 0.0 -}}
@@ -1355,6 +1356,14 @@ data:
   enable-vtep: {{ .Values.vtep.enabled | quote }}
 {{- if (dig "experimentalReturnAffinity" "enabled" false .Values.vtep) }}
   enable-experimental-vtep-return-affinity: "true"
+  {{- with .Values.vtep.experimentalReturnAffinity }}
+  vtep-service-map-max: {{ int .serviceMapMax | quote }}
+  vtep-service-node-port: {{ .nodePort | quote }}
+  vtep-service-cluster-ip: {{ .clusterIP | quote }}
+  {{- with .drainingPeers }}
+  vtep-draining-peers: {{ join "," . | quote }}
+  {{- end }}
+  {{- end }}
 {{- end }}
 {{- if hasKey .Values.vtep "endpoint" }}
   vtep-endpoint: {{ .Values.vtep.endpoint | quote }}
