@@ -21,7 +21,7 @@ import (
 	"golang.org/x/sys/unix"
 )
 
-type cookieForwardStats struct{ Issued, Bound, Rejected, Pressure uint64 }
+type cookieForwardStats struct{ Issued, Bound, Rejected, Pressure, UnprovenReply, DrainRejected, ReservationFailed, MissingBinding uint64 }
 
 func cookieForwardingFixture(t *testing.T, mapped bool) (*handoffFixture, *ebpf.Collection) {
 	t.Helper()

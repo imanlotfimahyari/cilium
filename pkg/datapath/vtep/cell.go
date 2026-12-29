@@ -30,10 +30,11 @@ var Cell = cell.Module(
 	"VXLAN Tunnel Endpoint Integration",
 
 	cell.Config(config{
-		VTEPSyncInterval: 1 * time.Minute,
-		VTEPEndpoint:     []string{},
-		VTEPCIDR:         []string{},
-		VTEPMAC:          []string{},
+		VTEPSyncInterval:  1 * time.Minute,
+		VTEPServiceMapMax: 4096,
+		VTEPEndpoint:      []string{},
+		VTEPCIDR:          []string{},
+		VTEPMAC:           []string{},
 	}),
 	cell.Invoke(newVTEPManager),
 	returnaffinity.Cell,
@@ -53,7 +54,7 @@ type vtepManagerParams struct {
 }
 
 func newVTEPManager(params vtepManagerParams) error {
-	if len(params.Config.VTEPServicePeerIdentities) != 0 &&
+	if (len(params.Config.VTEPServicePeerIdentities) != 0 || params.Config.VTEPServiceNodePort || params.Config.VTEPServiceClusterIP || len(params.Config.VTEPDrainingPeers) > 0) &&
 		(!option.Config.EnableVTEP || params.Affinity == nil || !params.Affinity.Enabled() ||
 			(params.Tunnel.EncapProtocol() != tunnel.Geneve && params.Tunnel.EncapProtocol() != tunnel.VXLAN)) {
 		return fmt.Errorf("vtep-service-peer-identities requires experimental VXLAN or Geneve VTEP return affinity")
@@ -69,6 +70,12 @@ func newVTEPManager(params vtepManagerParams) error {
 	if params.Affinity != nil {
 		peers := make([]returnaffinity.Peer, len(validatedConfig.vtepEndpoints))
 		for i, p := range validatedConfig.vtepEndpoints {
+			if params.Config.VTEPServiceNodePort {
+				peers[i].ServiceFlags |= returnaffinity.PeerNodePort
+			}
+			if params.Config.VTEPServiceClusterIP {
+				peers[i].ServiceFlags |= returnaffinity.PeerClusterIP
+			}
 			peers[i].Address = p.As4()
 			copy(peers[i].MAC[:], validatedConfig.vtepMACs[i][:])
 		}
@@ -86,6 +93,19 @@ func newVTEPManager(params vtepManagerParams) error {
 		}
 		if err := params.Affinity.ConfigurePeers(peers); err != nil {
 			return err
+		}
+		if params.Affinity.Enabled() {
+			var draining [][4]byte
+			for _, raw := range params.Config.VTEPDrainingPeers {
+				ip, err := netip.ParseAddr(raw)
+				if err != nil || !ip.Is4() {
+					return fmt.Errorf("draining VTEPs require IPv4 addresses")
+				}
+				draining = append(draining, ip.As4())
+			}
+			if err := params.Affinity.ConfigureAdmission(params.Config.VTEPServiceMapMax, draining); err != nil {
+				return err
+			}
 		}
 	}
 
@@ -182,6 +202,10 @@ type config struct {
 	VTEPCIDR                  []string
 	VTEPMAC                   []string
 	VTEPServicePeerIdentities []string
+	VTEPServiceMapMax         uint32
+	VTEPDrainingPeers         []string
+	VTEPServiceNodePort       bool
+	VTEPServiceClusterIP      bool
 }
 
 func (r config) Flags(flags *pflag.FlagSet) {
@@ -189,6 +213,10 @@ func (r config) Flags(flags *pflag.FlagSet) {
 	flags.StringSlice("vtep-endpoint", r.VTEPEndpoint, "List of VTEP IP addresses")
 	flags.StringSlice("vtep-cidr", r.VTEPCIDR, "List of VTEP CIDRs that will be routed towards VTEPs for traffic cluster egress")
 	flags.StringSlice("vtep-mac", r.VTEPMAC, "List of VTEP MAC addresses for forwarding traffic outside the cluster")
+	flags.Uint32("vtep-service-map-max", r.VTEPServiceMapMax, "VTEP Service binding capacity per ingress node")
+	flags.StringSlice("vtep-draining-peers", r.VTEPDrainingPeers, "Exact VTEPs refusing new connections")
+	flags.Bool("vtep-service-node-port", false, "Allow routable IPv4 TCP NodePort frontends")
+	flags.Bool("vtep-service-cluster-ip", false, "Allow externally routable IPv4 TCP ClusterIP frontends")
 	flags.StringSlice(ServicePeerFlag, r.VTEPServicePeerIdentities, "Experimental Service tenant mappings: IPv4=ID=vtep-tenant-name for every peer")
 }
 

@@ -1,11 +1,17 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 
 #pragma once
 
 #include "vtep_return_service_maps.h"
 
 #define VTEP_SERVICE_OPENING (1ULL << 63)
+/* A SYN-ACK alone proves no client received it. Keep a reclaimable
+ * deadline until the first client ACK reaches the ingress node.
+ */
+#define VTEP_SERVICE_SYNACK (1ULL << 62)
+#define VTEP_SERVICE_PENDING (VTEP_SERVICE_OPENING | VTEP_SERVICE_SYNACK)
 #define VTEP_SERVICE_COLLECTING 1
 #define VTEP_SERVICE_RETRY_REVERSE 2
 #define VTEP_SERVICE_FIN_SEEN (1ULL << 32)
@@ -43,20 +49,23 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 			  (tcp->ack || tcp->seq != binding->client_isn || header_len != tcp_len))))
 		return false;
 
-	if (state & VTEP_SERVICE_OPENING) {
-		if (reply && tcp->syn) {
-			old = __sync_val_compare_and_swap(&binding->lifecycle, state, 0);
-			return old == state || !old;
-		}
+	if (state & VTEP_SERVICE_PENDING) {
 		if (reply && tcp->rst && tcp->ack && ack == bpf_ntohl(binding->client_isn) + 1)
 			return true;
-		if (reply || !tcp->syn)
-			return false;
+		if (tcp->syn) {
+			__u64 phase = reply ? VTEP_SERVICE_SYNACK : (state & VTEP_SERVICE_PENDING);
 
-		now = VTEP_SERVICE_OPENING | vtep_service_deadline4();
-		if (now > state)
-			state = __sync_val_compare_and_swap(&binding->lifecycle, state, now);
-		return state != VTEP_SERVICE_COLLECTING && state != VTEP_SERVICE_RETRY_REVERSE;
+			now = phase | vtep_service_deadline4();
+			old = __sync_val_compare_and_swap(&binding->lifecycle, state, now);
+			return old == state || !old;
+		}
+		if (!(state & VTEP_SERVICE_SYNACK) || reply || !tcp->ack || tcp->rst ||
+		    bpf_ntohl(tcp->seq) != bpf_ntohl(binding->client_isn) + 1)
+			return false;
+		old = __sync_val_compare_and_swap(&binding->lifecycle, state, 0);
+		if (old && old != state)
+			return false;
+		state = 0;
 	}
 
 	/* A FIN is only evidence once the opposite direction acknowledges its
@@ -98,7 +107,7 @@ vtep_service_collect_one4(void *map, const struct vtep_service_reply4 *reply,
 	const struct vtep_service_snat4 *forward;
 	__u64 state = vtep_service_state4(binding);
 
-	if (!state || state == VTEP_SERVICE_COLLECTING || (state & ~VTEP_SERVICE_OPENING) > *now)
+	if (!state || state == VTEP_SERVICE_COLLECTING || (state & ~VTEP_SERVICE_PENDING) > *now)
 		return 0;
 	/* The forward key may now belong to a newer connection. Never
 	 * look it up or delete it on a reverse-only retry.

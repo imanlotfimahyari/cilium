@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package returnaffinity
 
@@ -118,7 +119,7 @@ func InspectCapacity(ctx context.Context, mapDirectory string) (report CapacityR
 		return report
 	}
 	defer bundle.Close()
-	for _, spec := range socketMapSpecs(SocketCapacity) {
+	for _, spec := range sizedSocketMapSpecs(SocketCapacity, bundle.serviceMax) {
 		if ctx.Err() != nil {
 			report.Errors = append(report.Errors, "diagnostic deadline or cancellation reached")
 			return report
@@ -163,7 +164,7 @@ func InspectCapacity(ctx context.Context, mapDirectory string) (report CapacityR
 		report.Counters = map[string]uint64{"timewait_transferred": life.Transferred, "timewait_rejected": life.Rejected, "timewait_freed": life.Freed,
 			"packet_scopes": packet.Scopes, "packets": packet.Packets, "proof_stamps": packet.Stamps, "packet_or_proof_insert_failures": packet.Pressure}
 	}
-	var cookie struct{ Issued, Bound, Rejected, Pressure uint64 }
+	var cookie struct{ Issued, Bound, Rejected, Pressure, UnprovenReply, DrainRejected, ReservationFailed, MissingBinding uint64 }
 	if err := bundle.maps[CookieStatsMap].Lookup(uint32(0), &cookie); err != nil {
 		report.Errors = append(report.Errors, "cannot read aggregate cookie counters")
 	} else {
@@ -174,6 +175,10 @@ func InspectCapacity(ctx context.Context, mapDirectory string) (report CapacityR
 		report.Counters["cookie_bound"] = cookie.Bound
 		report.Counters["cookie_rejected"] = cookie.Rejected
 		report.Counters["cookie_insert_failures"] = cookie.Pressure
+		report.Counters["unproven_reply"] = cookie.UnprovenReply
+		report.Counters["drain_rejected"] = cookie.DrainRejected
+		report.Counters["service_reservation_failed"] = cookie.ReservationFailed
+		report.Counters["service_missing_binding"] = cookie.MissingBinding
 	}
 	if err := bundle.checkPinsWithOptions(mapDirectory, readOnly); err != nil {
 		report.Errors = append(report.Errors, "canonical pins or schema changed during inspection; counts are not trustworthy")

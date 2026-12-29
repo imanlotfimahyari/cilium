@@ -67,7 +67,15 @@ vtep_core_admit4(struct __ctx_buff *ctx, bool from_tunnel, __u32 source_identity
 			goto admit;
 		}
 #endif
-		if (map_lookup_elem(&cilium_vtep_peers4, &peer)) {
+		const struct vtep_socket_peer *gateway = map_lookup_elem(&cilium_vtep_peers4, &peer);
+
+		if (gateway) {
+			if (tcp.syn && !tcp.ack && (gateway->service_identity & VTEP_PEER_DRAIN)) {
+#ifdef ENABLE_VTEP_RETURN_COOKIE_AFFINITY
+				vtep_event(drain_rejected);
+#endif
+				return DROP_NO_TUNNEL_ENDPOINT;
+			}
 			if (tunnel.tunnel_id != WORLD_ID)
 				return DROP_NO_TUNNEL_KEY;
 			origin = VTEP_SOCKET_TUNNEL;
@@ -134,6 +142,8 @@ vtep_core_reply_peer4(struct __ctx_buff *ctx, __be32 *peer, bool *service)
 #ifdef ENABLE_VTEP_RETURN_COOKIE_AFFINITY
 	if (action == VTEP_SOCKET_DROP)
 		action = vtep_cookie_reply4(ctx, CONFIG(endpoint_netns_cookie), peer, true);
+	if (action == VTEP_SOCKET_DROP)
+		vtep_event(unproven_reply);
 #endif
 	/* Service ownership keeps the peer for reverse-NAT verification,
 	 * but must never trigger direct external encapsulation.

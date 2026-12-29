@@ -7,6 +7,7 @@
 #if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && (defined(IS_BPF_OVERLAY) || defined(IS_BPF_LXC))
 
 #include "vtep_return_peer.h"
+#include "vtep_return_stats.h"
 #include "vtep_return_service_state.h"
 
 #define VTEP_SERVICE_EEXIST 17 /* Linux BPF_NOEXIST collision */
@@ -56,7 +57,9 @@ static __always_inline bool vtep_service_port4(__be16 port)
 
 static __always_inline __u32 vtep_service_peer_identity4(const struct vtep_socket_peer *peer)
 {
-	return peer->service_identity ? peer->service_identity : WORLD_ID;
+	__u8 id = (__u8)peer->service_identity;
+
+	return id ? id : WORLD_ID;
 }
 
 static __always_inline struct vtep_service_relay_opt
@@ -240,6 +243,15 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 			.lifecycle = VTEP_SERVICE_OPENING | vtep_service_deadline4(),
 		};
 		struct vtep_service_snat4 snat = { .backend_node = backend_node };
+		const struct vtep_socket_peer *admission;
+
+		admission = map_lookup_elem(&cilium_vtep_peers4, &request->peer);
+		if (!admission)
+			return 0;
+		if (admission->service_identity & VTEP_PEER_DRAIN) {
+			vtep_event(drain_rejected);
+			return 0;
+		}
 
 		/* Reserve the reply tuple before publishing the forward mapping.
 		 * If another CPU wins the forward insertion, remove only our own
@@ -265,9 +277,15 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 			break;
 		}
 		found = map_lookup_elem(&cilium_vtep_svc_fwd4, request);
+		if (!found) {
+			vtep_event(reservation_failed);
+			return 0;
+		}
 	}
-	if (!found || found->backend_node != backend_node)
+	if (!found || found->backend_node != backend_node) {
+		vtep_event(missing_binding);
 		return 0;
+	}
 
 	reply.router_port = found->port;
 	reverse = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);

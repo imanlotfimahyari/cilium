@@ -1,7 +1,15 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 
 #pragma once
+
+/* The low byte is the tenant ID; the upper bits gate new admissions.
+ * No permission bit can be supplied by a tunnel packet.
+ */
+#define VTEP_PEER_DRAIN 0x100
+#define VTEP_PEER_NODEPORT 0x200
+#define VTEP_PEER_CLUSTERIP 0x400
 
 struct vtep_socket_peer {
 	__u8 mac[6];

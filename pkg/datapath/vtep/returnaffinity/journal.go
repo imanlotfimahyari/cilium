@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package returnaffinity
 
@@ -37,6 +38,7 @@ type Peer struct {
 	Address         [4]byte
 	MAC             [6]byte
 	ServiceIdentity uint16 `json:",omitempty"`
+	ServiceFlags    uint16 `json:",omitempty"`
 	ServiceLabel    string `json:",omitempty"`
 }
 

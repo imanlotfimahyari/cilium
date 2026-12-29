@@ -2383,8 +2383,23 @@ static __always_inline int nodeport_svc_lb4(struct __ctx_buff *ctx,
 	if (vtep_service_enabled4()) {
 		vtep_request.peer = vtep_service_external_peer4(ctx, src_sec_identity);
 		if (vtep_request.peer) {
+			const struct vtep_socket_peer *gateway;
+			bool nodeport = lb4_svc_is_nodeport(svc);
+			bool clusterip = !lb4_svc_is_external(svc);
+
+			gateway = map_lookup_elem(&cilium_vtep_peers4, &vtep_request.peer);
+			/* The normal routability and source-range checks below
+			 * still apply. Never expose an internal-only ClusterIP.
+			 */
+			if (!gateway || lb4_svc_is_hostport(svc) || lb4_svc_is_external_ip(svc) ||
+			    lb4_svc_is_localredirect(svc) ||
+			    (nodeport && !(gateway->service_identity & VTEP_PEER_NODEPORT)) ||
+			    (clusterip && (!(gateway->service_identity & VTEP_PEER_CLUSTERIP) ||
+					   lb4_svc_is_itp_local(svc))) ||
+			    (!nodeport && !clusterip && !lb4_svc_is_loadbalancer(svc)))
+				return DROP_NO_SERVICE;
 			if (tuple->nexthdr != IPPROTO_TCP || ip4->ihl != 5 ||
-			    ipfrag_is_fragment(fraginfo) || !lb4_svc_is_loadbalancer(svc) ||
+			    ipfrag_is_fragment(fraginfo) ||
 			    lb4_svc_is_etp_local(svc) || __lb4_svc_is_l7_loadbalancer(svc) ||
 			    lb4_svc_is_l7_punt_proxy(svc) || lb4_to_lb6_service(svc) ||
 			    !tuple->sport || !tuple->dport)

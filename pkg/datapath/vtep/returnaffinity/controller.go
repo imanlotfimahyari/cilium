@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package returnaffinity
 
@@ -26,6 +27,93 @@ import (
 
 const SocketCapacity = 4096
 
+// Upper bits of the peer map value, shared with vtep_return_peer.h.
+const (
+	peerDrain     uint16 = 1 << 8
+	PeerNodePort  uint16 = 1 << 9
+	PeerClusterIP uint16 = 1 << 10
+)
+
+func validServiceMax(n uint32) bool { return n >= 256 && n <= 65536 }
+
+// ConfigureAdmission is called before Start. Drain is mutable across restarts,
+// unlike peer addresses, identities and frontend permissions in the journal.
+func (c *Controller) ConfigureAdmission(maximum uint32, draining [][4]byte) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.started || !validServiceMax(maximum) {
+		return fmt.Errorf("VTEP Service capacity must be 256..65536 before startup")
+	}
+	next := make(map[[4]byte]bool)
+	for _, addr := range draining {
+		if next[addr] || !slices.ContainsFunc(c.peers, func(p Peer) bool { return p.Address == addr }) {
+			return fmt.Errorf("draining peers must be unique configured VTEPs")
+		}
+		next[addr] = true
+	}
+	c.serviceMax, c.draining = maximum, next
+	return nil
+}
+
+func (c *Controller) peerValue(p Peer) (v [8]byte) {
+	copy(v[:], p.MAC[:])
+	flags := p.ServiceIdentity | p.ServiceFlags
+	if c.draining[p.Address] {
+		flags |= peerDrain
+	}
+	binary.NativeEndian.PutUint16(v[6:], flags)
+	return v
+}
+
+// Do not repair a missing or altered authority on restart. Only the admission
+// bit may change, and the complete peer set is checked before any writes.
+func (c *Controller) restoreAdmission() error {
+	m := c.bundle.maps[SocketPeerMap]
+	changes := make(map[uint32][8]byte)
+	for _, p := range c.peers {
+		key := binary.NativeEndian.Uint32(p.Address[:])
+		var got [8]byte
+		if err := m.Lookup(key, &got); err != nil {
+			return fmt.Errorf("missing pinned VTEP peer: %w", err)
+		}
+		want := c.peerValue(p)
+		if got == want {
+			continue
+		}
+		binary.NativeEndian.PutUint16(got[6:], binary.NativeEndian.Uint16(got[6:])^peerDrain)
+		if got != want {
+			return fmt.Errorf("pinned VTEP peer changed outside the controller")
+		}
+		changes[key] = want
+	}
+	var k uint32
+	var v [8]byte
+	it := m.Iterate()
+	count := 0
+	for it.Next(&k, &v) {
+		count++
+		if count > len(c.peers) {
+			return fmt.Errorf("unexpected pinned VTEP peer")
+		}
+	}
+	if err := it.Err(); err != nil {
+		return err
+	}
+	if count != len(c.peers) {
+		return fmt.Errorf("incomplete pinned VTEP peer set")
+	}
+	for _, drain := range []bool{true, false} {
+		for key, value := range changes {
+			if (binary.NativeEndian.Uint16(value[6:])&peerDrain != 0) == drain {
+				if err := m.Update(key, value, ebpf.UpdateExist); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	return nil
+}
+
 type ControllerConfig struct {
 	Enabled               bool
 	Journal, Pins, Cgroup string
@@ -35,6 +123,8 @@ type ControllerConfig struct {
 // Closing descriptors preserves links, maps and readiness across agent restart.
 // Only an explicit, verified drain permits a disabled agent to remove pins.
 type Controller struct {
+	serviceMax                    uint32
+	draining                      map[[4]byte]bool
 	mu                            sync.Mutex
 	logger                        *slog.Logger
 	cfg                           ControllerConfig
@@ -59,7 +149,7 @@ func NewController(logger *slog.Logger, cfg ControllerConfig) *Controller {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Controller{logger: logger, cfg: cfg, queuesLoaded: make(map[uint64]bool), queueIdentities: make(map[string]queueIdentity)}
+	return &Controller{serviceMax: currentSocketSchema.ServiceMax, logger: logger, cfg: cfg, queuesLoaded: make(map[uint64]bool), queueIdentities: make(map[string]queueIdentity)}
 }
 
 func (c *Controller) Enabled() bool { return c.cfg.Enabled }
@@ -92,7 +182,7 @@ func (c *Controller) ConfigurePeers(peers []Peer) error {
 	peers = slices.Clone(peers)
 	slices.SortFunc(peers, func(a, b Peer) int { return bytes.Compare(a.Address[:], b.Address[:]) })
 	for i, p := range peers {
-		if p.Address == [4]byte{} || p.MAC == [6]byte{} || p.MAC[0]&1 != 0 ||
+		if p.ServiceIdentity > 255 || p.ServiceFlags & ^(PeerNodePort|PeerClusterIP) != 0 || p.Address == [4]byte{} || p.MAC == [6]byte{} || p.MAC[0]&1 != 0 ||
 			(i > 0 && p.Address == peers[i-1].Address) {
 			return fmt.Errorf("invalid or ambiguous exact VTEP peer")
 		}
@@ -225,6 +315,12 @@ func (c *Controller) InitializeRuntime(spec *ebpf.CollectionSpec) (err error) {
 	c.initializationAttempted = true
 	restore := c.journal.Initialized
 	spec = spec.Copy()
+	for _, name := range []string{ServiceForwardMap, ServiceReverseMap} {
+		if spec.Maps[name] == nil {
+			return fmt.Errorf("missing VTEP Service map %s", name)
+		}
+		spec.Maps[name].MaxEntries = c.serviceMax
+	}
 	if err := ConfigureTimewaitTarget(spec); err != nil {
 		return err
 	}
@@ -244,6 +340,9 @@ func (c *Controller) InitializeRuntime(spec *ebpf.CollectionSpec) (err error) {
 				c.bundle = nil
 			}
 		}()
+		if c.bundle.serviceMax != c.serviceMax {
+			return fmt.Errorf("Service capacity changed; drain and disable before resizing")
+		}
 		if err := c.validateRestoredLinks(); err != nil {
 			return err
 		}
@@ -267,9 +366,7 @@ func (c *Controller) InitializeRuntime(spec *ebpf.CollectionSpec) (err error) {
 			return err
 		}
 		for _, p := range c.peers {
-			var value [8]byte
-			copy(value[:], p.MAC[:])
-			binary.NativeEndian.PutUint16(value[6:], p.ServiceIdentity)
+			value := c.peerValue(p)
 			if p.ServiceIdentity != 0 {
 				if err := c.bundle.maps[ServiceIdentityMap].Update(uint32(p.ServiceIdentity), uint8(1), ebpf.UpdateAny); err != nil {
 					return err
@@ -287,6 +384,11 @@ func (c *Controller) InitializeRuntime(spec *ebpf.CollectionSpec) (err error) {
 	c.spec = spec
 	if err := c.installTracing(coll, restore); err != nil {
 		return err
+	}
+	if restore {
+		if err := c.restoreAdmission(); err != nil {
+			return err
+		}
 	}
 	if err := c.installSockops(coll.Programs["cil_vtep_sockops"]); err != nil {
 		return err

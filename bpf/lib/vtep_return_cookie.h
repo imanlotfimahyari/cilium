@@ -17,7 +17,7 @@ struct vtep_cookie_packet {
 	struct vtep_socket_key ticket;
 	struct cookie_peer_key key;
 };
-struct vtep_cookie_stats { __u64 issued, bound, rejected, pressure; };
+#include "vtep_return_stats.h"
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
@@ -40,22 +40,7 @@ struct {
 	__type(key, __u64);
 	__type(value, struct vtep_cookie_packet);
 } ck_output_packet __section_maps_btf;
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);
-	__type(key, __u32);
-	__type(value, struct vtep_cookie_stats);
-} vtep_ck_stats __section_maps_btf;
-
 static long BPF_FUNC(sk_storage_delete, const void *map, struct bpf_sock *sk);
-
-static __always_inline struct vtep_cookie_stats *vtep_cookie_stats4(void)
-{
-	__u32 zero = 0;
-
-	return map_lookup_elem(&vtep_ck_stats, &zero);
-}
 
 static __always_inline struct cookie_peer_key
 vtep_cookie_key4(__u64 netns, __u64 generation, const struct iphdr *ip,

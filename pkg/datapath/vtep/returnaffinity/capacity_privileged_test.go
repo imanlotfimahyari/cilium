@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package returnaffinity
 
@@ -55,12 +56,14 @@ func TestPrivilegedCapacityReadOnlyAndPressure(t *testing.T) {
 		if err := maps[TimewaitStatsMap].Update(uint32(0), stats, ebpf.UpdateAny); err != nil {
 			t.Fatal(err)
 		}
-		cookie := struct{ Issued, Bound, Rejected, Pressure uint64 }{21, 22, 23, 24}
+		cookie := [8]uint64{21, 22, 23, 24, 25, 26, 27, 28}
 		if err := maps[CookieStatsMap].Update(uint32(0), cookie, ebpf.UpdateAny); err != nil {
 			t.Fatal(err)
 		}
 		r := inspect(t)
-		if r.Counters["packet_or_proof_insert_failures"] != 14 || r.Counters["proof_stamps"] != 13 || r.Counters["cookie_issued"] != 21 || r.Counters["cookie_bound"] != 22 || r.Counters["cookie_rejected"] != 23 || r.Counters["cookie_insert_failures"] != 24 {
+		if r.Counters["packet_or_proof_insert_failures"] != 14 || r.Counters["proof_stamps"] != 13 || r.Counters["cookie_issued"] != 21 || r.Counters["cookie_bound"] != 22 || r.Counters["cookie_rejected"] != 23 || r.Counters["cookie_insert_failures"] != 24 ||
+			r.Counters["unproven_reply"] != 25 || r.Counters["drain_rejected"] != 26 ||
+			r.Counters["service_reservation_failed"] != 27 || r.Counters["service_missing_binding"] != 28 {
 			t.Fatal("counter layout/meaning changed")
 		}
 		for _, row := range r.Maps {

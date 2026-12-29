@@ -1,0 +1,64 @@
+// SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
+// Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
+// Host-only exercise of the actual lifecycle transitions, not a BPF benchmark.
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <time.h>
+#define __u8 uint8_t
+#define __u16 uint16_t
+#define __u32 uint32_t
+#define __u64 uint64_t
+#define __be16 uint16_t
+#define __be32 uint32_t
+#define __uint(field, n) int field
+#define __type(field, t) t field
+#define __section_maps_btf
+#define __noinline __attribute__((noinline))
+#define bpf_ntohl(x) (x)
+static uint64_t now;
+#define ktime_get_ns() now
+struct tcphdr {
+	uint32_t seq, ack_seq;
+	uint8_t syn, ack, fin, rst, doff, pad[7];
+};
+#include "../../../bpf/lib/vtep_return_service_state.h"
+
+int main(void)
+{
+	struct vtep_service_binding4 binding = {.client_isn = 8, .lifecycle = VTEP_SERVICE_OPENING | 100};
+	struct tcphdr synack = {.doff = 5, .syn = 1, .ack = 1, .ack_seq = 9};
+	struct tcphdr ack = {.doff = 5, .ack = 1, .seq = 9};
+	struct tcphdr rst = {.doff = 5, .rst = 1, .ack = 1, .seq = 9};
+	const int iterations = 1000000;
+	clock_t start;
+	uint64_t pending;
+
+	assert(!vtep_service_track4(&binding, &ack, 20, false));
+	assert(vtep_service_track4(&binding, &synack, 20, true));
+	pending = binding.lifecycle;
+	assert((pending & VTEP_SERVICE_PENDING) == VTEP_SERVICE_SYNACK);
+	assert((pending & ~VTEP_SERVICE_PENDING) == VTEP_SERVICE_QUIET_NS);
+	now += 100;
+	assert(vtep_service_track4(&binding, &synack, 20, true));
+	assert(binding.lifecycle > pending);
+	assert(!vtep_service_track4(&binding, &rst, 20, false));
+	ack.seq++;
+	assert(!vtep_service_track4(&binding, &ack, 20, false));
+	assert(binding.lifecycle & VTEP_SERVICE_SYNACK);
+	ack.seq--;
+	assert(vtep_service_track4(&binding, &ack, 20, false));
+	assert(!binding.lifecycle);
+	assert(vtep_service_track4(&binding, &rst, 20, false));
+	assert(!binding.lifecycle);
+	start = clock();
+	for (int i = 0; i < iterations; i++)
+		assert(vtep_service_track4(&binding, &ack, 20, false));
+	printf("host established ACK state tracker only: %.1f ns/op\n",
+	       1e9 * (clock() - start) / CLOCKS_PER_SEC / iterations);
+	binding.lifecycle = VTEP_SERVICE_COLLECTING;
+	assert(!vtep_service_track4(&binding, &ack, 20, false));
+	return 0;
+}

@@ -59,5 +59,12 @@ int main(void)
  fail_reverse = 0;
  RUN();
  assert(deletes == 2 && releases == 2);
+ fixture_forward.port = 42;
+ binding.lifecycle = VTEP_SERVICE_SYNACK | 101;
+ RUN();
+ assert(deletes == 2 && releases == 2);
+ binding.lifecycle = VTEP_SERVICE_SYNACK | 99;
+ RUN();
+ assert(deletes == 3 && releases == 3);
  return 0;
 }

@@ -42,24 +42,29 @@ const (
 var ErrSocketRollbackRequiresQuiescence = errors.New("socket-affinity rollback requires draining and replacing the selected namespaces")
 
 type socketSchema struct {
-	Version  uint32
-	Reserved uint32
-	Magic    uint64
+	Version    uint32
+	ServiceMax uint32
+	Magic      uint64
 }
 
-var currentSocketSchema = socketSchema{Version: 6, Magic: 0x56544550534f434b}
+var currentSocketSchema = socketSchema{Version: 7, ServiceMax: 4096, Magic: 0x56544550534f434b}
 
 // SocketBundle owns descriptors, not socket lifetimes. Closing it preserves all
 // pins and actual kernel map identities. The caller must serialize controllers
 // with AcquireLease and give MapReplacements to the Cilium collection loader.
 // No controller should allow its loader to recreate a member independently.
 type SocketBundle struct {
-	mu     sync.Mutex
-	maps   map[string]*ebpf.Map
-	closed bool
+	serviceMax uint32
+	mu         sync.Mutex
+	maps       map[string]*ebpf.Map
+	closed     bool
 }
 
 func socketMapSpecs(capacity uint32) []*ebpf.MapSpec {
+	return sizedSocketMapSpecs(capacity, currentSocketSchema.ServiceMax)
+}
+
+func sizedSocketMapSpecs(capacity, serviceMax uint32) []*ebpf.MapSpec {
 	return []*ebpf.MapSpec{
 		{Name: SocketControlMap, Type: ebpf.Hash, KeySize: 8, ValueSize: 24, MaxEntries: 1024},
 		{Name: SocketNonceMap, Type: ebpf.Hash, KeySize: 8, ValueSize: 8, MaxEntries: 1024},
@@ -67,8 +72,8 @@ func socketMapSpecs(capacity uint32) []*ebpf.MapSpec {
 		{Name: SocketRequestMap, Type: ebpf.Hash, KeySize: 16, ValueSize: 56, MaxEntries: capacity},
 		{Name: SocketOwnerMap, Type: ebpf.SkStorage, KeySize: 4, ValueSize: 32, Flags: unix.BPF_F_NO_PREALLOC},
 		{Name: SocketPeerMap, Type: ebpf.Hash, KeySize: 4, ValueSize: 8, MaxEntries: 64},
-		{Name: ServiceForwardMap, Type: ebpf.Hash, KeySize: 24, ValueSize: 8, MaxEntries: 4096},
-		{Name: ServiceReverseMap, Type: ebpf.Hash, KeySize: 12, ValueSize: 56, MaxEntries: 4096},
+		{Name: ServiceForwardMap, Type: ebpf.Hash, KeySize: 24, ValueSize: 8, MaxEntries: serviceMax},
+		{Name: ServiceReverseMap, Type: ebpf.Hash, KeySize: 12, ValueSize: 56, MaxEntries: serviceMax},
 		{Name: ServiceIdentityMap, Type: ebpf.Hash, KeySize: 4, ValueSize: 1, MaxEntries: 64},
 		{Name: TimewaitOwnerMap, Type: ebpf.Hash, KeySize: 8, ValueSize: 48, MaxEntries: capacity},
 		{Name: TimewaitLifeMap, Type: ebpf.Array, KeySize: 4, ValueSize: 24, MaxEntries: 1},
@@ -80,7 +85,7 @@ func socketMapSpecs(capacity uint32) []*ebpf.MapSpec {
 		{Name: CookieACKMap, Type: ebpf.Hash, KeySize: 16, ValueSize: 56, MaxEntries: capacity},
 		{Name: CookieChildMap, Type: ebpf.SkStorage, KeySize: 4, ValueSize: 56, Flags: unix.BPF_F_NO_PREALLOC},
 		{Name: CookiePacketMap, Type: ebpf.Hash, KeySize: 8, ValueSize: 56, MaxEntries: capacity},
-		{Name: CookieStatsMap, Type: ebpf.Array, KeySize: 4, ValueSize: 32, MaxEntries: 1},
+		{Name: CookieStatsMap, Type: ebpf.Array, KeySize: 4, ValueSize: 64, MaxEntries: 1},
 		{Name: SocketSchemaMap, Type: ebpf.Array, KeySize: 4, ValueSize: 16, MaxEntries: 1},
 	}
 }
@@ -127,10 +132,13 @@ func openSocketBundle(dir string, capacity uint32, options *ebpf.LoadPinOptions)
 	if err := schemaMap.Lookup(uint32(0), &schema); err != nil {
 		return nil, err
 	}
-	if schema != currentSocketSchema {
+	expected := currentSocketSchema
+	expected.ServiceMax = schema.ServiceMax
+	if schema != expected || !validServiceMax(schema.ServiceMax) {
 		return nil, fmt.Errorf("unsupported socket-affinity schema; drain and disable with the previous binary before upgrading or downgrading")
 	}
-	for _, spec := range socketMapSpecs(capacity) {
+	b.serviceMax = schema.ServiceMax
+	for _, spec := range sizedSocketMapSpecs(capacity, b.serviceMax) {
 		if spec.Name == SocketSchemaMap {
 			continue
 		}
@@ -158,7 +166,14 @@ func PinSocketBundle(dir string, capacity uint32, supplied map[string]*ebpf.Map)
 	if err := os.MkdirAll(dir, 0700); err != nil {
 		return nil, err
 	}
-	specs := socketMapSpecs(capacity)
+	schema := currentSocketSchema
+	if fwd := supplied[ServiceForwardMap]; fwd != nil {
+		schema.ServiceMax = fwd.MaxEntries()
+	}
+	if !validServiceMax(schema.ServiceMax) {
+		return nil, fmt.Errorf("invalid VTEP Service capacity")
+	}
+	specs := sizedSocketMapSpecs(capacity, schema.ServiceMax)
 	for _, spec := range specs {
 		if _, statErr := os.Lstat(filepath.Join(dir, spec.Name)); !errors.Is(statErr, os.ErrNotExist) {
 			return nil, fmt.Errorf("socket pin already exists or cannot be inspected: %s", spec.Name)
@@ -174,6 +189,7 @@ func PinSocketBundle(dir string, capacity uint32, supplied map[string]*ebpf.Map)
 		}
 	}
 	b := &SocketBundle{maps: make(map[string]*ebpf.Map)}
+	b.serviceMax = schema.ServiceMax
 	var pinned []string
 	defer func() {
 		if err != nil {
@@ -188,7 +204,7 @@ func PinSocketBundle(dir string, capacity uint32, supplied map[string]*ebpf.Map)
 		if spec.Name == SocketSchemaMap {
 			m, err = ebpf.NewMap(spec)
 			if err == nil {
-				err = m.Update(uint32(0), currentSocketSchema, ebpf.UpdateAny)
+				err = m.Update(uint32(0), schema, ebpf.UpdateAny)
 			}
 		} else {
 			m, err = supplied[spec.Name].Clone()
@@ -219,6 +235,9 @@ func (b *SocketBundle) MapReplacements(spec *ebpf.CollectionSpec) (map[string]*e
 	out := make(map[string]*ebpf.Map)
 	for name := range spec.Maps {
 		if m := b.maps[name]; m != nil {
+			if name == ServiceForwardMap || name == ServiceReverseMap {
+				spec.Maps[name].MaxEntries = b.serviceMax
+			}
 			out[name] = m
 		}
 	}
@@ -259,7 +278,9 @@ func (b *SocketBundle) checkPinsWithOptions(dir string, options *ebpf.LoadPinOpt
 	if err := b.maps[SocketSchemaMap].Lookup(uint32(0), &schema); err != nil {
 		return err
 	}
-	if schema != currentSocketSchema {
+	expected := currentSocketSchema
+	expected.ServiceMax = b.serviceMax
+	if schema != expected {
 		return fmt.Errorf("canonical runtime map schema changed")
 	}
 	return nil
