@@ -7,6 +7,7 @@
 
 #define VTEP_SERVICE_OPENING (1ULL << 63)
 #define VTEP_SERVICE_COLLECTING 1
+#define VTEP_SERVICE_RETRY_REVERSE 2
 #define VTEP_SERVICE_FIN_SEEN (1ULL << 32)
 #define VTEP_SERVICE_FIN_ACKED (1ULL << 33)
 /* Keep closed wire tuples reserved beyond the Linux TIME_WAIT interval. */
@@ -32,7 +33,8 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 	__u16 header_len = tcp->doff * 4;
 	__u32 ack = bpf_ntohl(tcp->ack_seq);
 
-	if (state == VTEP_SERVICE_COLLECTING || header_len < sizeof(*tcp) ||
+	if (state == VTEP_SERVICE_COLLECTING || state == VTEP_SERVICE_RETRY_REVERSE ||
+	    header_len < sizeof(*tcp) ||
 	    header_len > tcp_len)
 		return false;
 
@@ -54,7 +56,7 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 		now = VTEP_SERVICE_OPENING | vtep_service_deadline4();
 		if (now > state)
 			state = __sync_val_compare_and_swap(&binding->lifecycle, state, now);
-		return state != VTEP_SERVICE_COLLECTING;
+		return state != VTEP_SERVICE_COLLECTING && state != VTEP_SERVICE_RETRY_REVERSE;
 	}
 
 	/* A FIN is only evidence once the opposite direction acknowledges its
@@ -86,7 +88,7 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 	 */
 	now = vtep_service_deadline4();
 	old = __sync_val_compare_and_swap(&binding->lifecycle, state, now > state ? now : state);
-	return old != VTEP_SERVICE_COLLECTING;
+	return old != VTEP_SERVICE_COLLECTING && old != VTEP_SERVICE_RETRY_REVERSE;
 }
 #else
 static long
@@ -98,6 +100,15 @@ vtep_service_collect_one4(void *map, const struct vtep_service_reply4 *reply,
 
 	if (!state || state == VTEP_SERVICE_COLLECTING || (state & ~VTEP_SERVICE_OPENING) > *now)
 		return 0;
+	/* The forward key may now belong to a newer connection. Never
+	 * look it up or delete it on a reverse-only retry.
+	 */
+	if (state == VTEP_SERVICE_RETRY_REVERSE) {
+		if (__sync_val_compare_and_swap(&binding->lifecycle, state,
+					       VTEP_SERVICE_COLLECTING) != state)
+			return 0;
+		goto release_reply;
+	}
 	forward = map_lookup_elem(&cilium_vtep_svc_fwd4, &binding->request);
 	if (!forward || forward->port != reply->router_port ||
 	    forward->backend_node != binding->backend_node)
@@ -108,8 +119,15 @@ vtep_service_collect_one4(void *map, const struct vtep_service_reply4 *reply,
 	/* First remove the published request. The reply reservation prevents
 	 * allocators from reusing the port until both map entries are gone.
 	 */
-	if (!map_delete_elem(&cilium_vtep_svc_fwd4, &binding->request))
-		map_delete_elem(map, reply);
+	if (map_delete_elem(&cilium_vtep_svc_fwd4, &binding->request)) {
+		/* Preserve the original deadline and require full revalidation. */
+		__sync_val_compare_and_swap(&binding->lifecycle, VTEP_SERVICE_COLLECTING, state);
+		return 0;
+	}
+release_reply:
+	if (map_delete_elem(map, reply))
+		__sync_val_compare_and_swap(&binding->lifecycle, VTEP_SERVICE_COLLECTING,
+					    VTEP_SERVICE_RETRY_REVERSE);
 	return 0;
 }
 

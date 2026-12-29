@@ -8,6 +8,7 @@
 #include "vtep_return_peer.h"
 #include "vtep_return_service_state.h"
 
+#define VTEP_SERVICE_EEXIST 17 /* Linux BPF_NOEXIST collision */
 #define VTEP_SERVICE_PORT_MIN 10000
 #define VTEP_SERVICE_PORT_MAX 19999
 #define VTEP_SERVICE_RELAY_MAGIC 0x56545034
@@ -184,10 +185,18 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 		 */
 #pragma unroll
 		for (int i = 0; i < 8; i++) {
+			long err;
+
 			reply.router_port = bpf_htons(__snat_clamp_port_range(
 				VTEP_SERVICE_PORT_MIN, VTEP_SERVICE_PORT_MAX, (__u16)get_prandom_u32()));
-			if (map_update_elem(&cilium_vtep_svc_rev4, &reply, &binding, BPF_NOEXIST))
+			err = map_update_elem(&cilium_vtep_svc_rev4, &reply, &binding, BPF_NOEXIST);
+			/* Only a port collision can be fixed by another random draw.
+			 * Recheck the forward map below for a concurrent winner.
+			 */
+			if (err == -VTEP_SERVICE_EEXIST)
 				continue;
+			if (err)
+				break;
 			snat.port = reply.router_port;
 			if (map_update_elem(&cilium_vtep_svc_fwd4, request, &snat, BPF_NOEXIST))
 				map_delete_elem(&cilium_vtep_svc_rev4, &reply);
