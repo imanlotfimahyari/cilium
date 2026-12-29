@@ -90,7 +90,7 @@ func forceServiceOrDirectCookies(t *testing.T, f *handoffFixture) *ebpf.Collecti
 func readCookieForwardStats(t *testing.T, coll *ebpf.Collection) cookieForwardStats {
 	t.Helper()
 	var stats cookieForwardStats
-	if err := coll.Maps["vtep_ck_stats"].Lookup(uint32(0), &stats); err != nil {
+	if err := coll.Maps["vtep_events"].Lookup(uint32(0), &stats); err != nil {
 		t.Fatal(err)
 	}
 	return stats

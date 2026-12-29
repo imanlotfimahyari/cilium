@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 
 /* Integration driver for the real hand-off helpers, not production Cilium.
  * The root-owned policy map is a test verdict source, not Cilium policy.
@@ -211,12 +212,19 @@ int handoff_from_host(struct __sk_buff *ctx)
 }
 #endif
 
+#ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
+#include "lib/vtep_return_service_close.h"
+#endif
 __section("sockops")
 int handoff_socket(struct bpf_sock_ops *ctx)
 {
 	struct handoff_counters *count = handoff_count();
 	__u32 op = ctx->op;
 	int ret = vtep_socket_sockops4(ctx);
+
+#ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
+	vtep_service_sockops4(ctx);
+#endif
 
 	if (ret < 0) {
 		__u32 zero = 0;

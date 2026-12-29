@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package live
 
@@ -122,7 +123,7 @@ func TestPrivilegedTIMEWAITMapPressure(t *testing.T) {
 					closingClient, closingServer := f.connect(t, 1, 48911)
 					assertUnchanged, clear := occupyPressureMap(t, coll.Maps[name])
 					var before timewaitStats
-					if err := coll.Maps["vtep_tw_stats"].Lookup(uint32(0), &before); err != nil {
+					if err := coll.Maps["vtep_events"].Lookup(uint32(1), &before); err != nil {
 						t.Fatal(err)
 					}
 					if err := closingServer.CloseWrite(); err != nil {
@@ -141,7 +142,7 @@ func TestPrivilegedTIMEWAITMapPressure(t *testing.T) {
 					}
 					waitHandoff(t, func() bool {
 						var after timewaitStats
-						if err := coll.Maps["vtep_tw_stats"].Lookup(uint32(0), &after); err != nil {
+						if err := coll.Maps["vtep_events"].Lookup(uint32(1), &after); err != nil {
 							t.Fatal(err)
 						}
 						return after.Rejected > before.Rejected

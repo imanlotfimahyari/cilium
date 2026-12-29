@@ -173,20 +173,36 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 	__be32 peer;
 	bool local;
 
-	local = ip4->saddr == CONFIG(router_ipv4).be32;
+	bool local_marker = ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_LOCAL_DELIVERY;
+	bool preserved = local_marker && ip4->saddr != CONFIG(router_ipv4).be32;
+
+	local = local_marker || ip4->saddr == CONFIG(router_ipv4).be32;
 	if (ip4->protocol != IPPROTO_TCP &&
 	    !(ip4->protocol == IPPROTO_UDP && local &&
 	      ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_LOCAL_DELIVERY))
 		return CTX_ACT_OK;
 	info = lookup_ip4_remote_endpoint(ip4->saddr, 0);
 	if (!local && (!info || !info->flag_has_tunnel_ep ||
-		       !identity_is_remote_node(info->sec_identity)))
+		       !identity_is_remote_node(info->sec_identity))) {
+		/* Do not let direct TCP enter the source-port partition
+		 * reserved for local, port-only translated Service traffic.
+		 */
+		if (from_tunnel && ip4->protocol == IPPROTO_TCP &&
+		    vtep_service_external_peer4(ctx, *identity)) {
+			peer = vtep_service_external_peer4(ctx, *identity);
+			external = map_lookup_elem(&cilium_vtep_peers4, &peer);
+			if (external && (external->service_identity & VTEP_PEER_PRESERVE) &&
+			    (ctx_load_bytes(ctx, ETH_HLEN + ipv4_hdrlen(ip4), &ports, sizeof(ports)) < 0 ||
+			     vtep_service_port4(ports.source)))
+				return DROP_INVALID;
+		}
 		return CTX_ACT_OK;
+	}
 
 	if (ctx_load_bytes(ctx, ETH_HLEN + ipv4_hdrlen(ip4), &ports, sizeof(ports)) < 0)
 		return DROP_INVALID;
 	if (!vtep_service_port4(ports.source))
-		return CTX_ACT_OK;
+		return local_marker ? DROP_INVALID : CTX_ACT_OK;
 
 	if (!from_tunnel || *identity != WORLD_ID || ip4->ihl != 5 ||
 	    ipfrag_is_fragment(ipfrag_encode_ipv4(ip4)) ||
@@ -214,7 +230,9 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 	reply.router_port = ports.source;
 	binding = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
 	if (!binding || binding->backend_node || binding->request.peer != peer ||
-	    binding->request.protocol != ip4->protocol ||
+	    binding->request.protocol != ip4->protocol || binding->request.preserve != preserved ||
+	    (preserved && (ip4->protocol != IPPROTO_TCP || binding->request.client != ip4->saddr ||
+			   !(external->service_identity & VTEP_PEER_PRESERVE))) ||
 	    (ip4->protocol == IPPROTO_UDP && !(external->service_identity & VTEP_PEER_UDP)) ||
 	    vtep_service_state4(binding) == VTEP_SERVICE_COLLECTING ||
 	    vtep_service_state4(binding) == VTEP_SERVICE_RETRY_REVERSE)
@@ -302,7 +320,7 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 	    reverse->request.peer != request->peer || reverse->request.client != request->client ||
 	    reverse->request.client_port != request->client_port || reverse->request.vip != request->vip ||
 	    reverse->request.vip_port != request->vip_port ||
-	    reverse->request.protocol != request->protocol)
+	    reverse->request.protocol != request->protocol || reverse->request.preserve != request->preserve)
 		return 0;
 	if (request->protocol == IPPROTO_TCP && !vtep_service_track4(reverse, tcp, tcp_len, false))
 		return 0;
@@ -313,7 +331,7 @@ static __always_inline int
 vtep_service_snat_request4(struct __ctx_buff *ctx, const struct vtep_service_request4 *request,
 			    int l4_off, int tcp_len, __be32 backend_node)
 {
-	__be32 router = CONFIG(router_ipv4).be32;
+	__be32 router = request->preserve ? request->client : CONFIG(router_ipv4).be32;
 	struct tcphdr tcp = {};
 	__be16 port;
 	int ret;

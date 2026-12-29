@@ -60,7 +60,7 @@ ingress:
 ```
 
 Keep the mappings consistent on all participating nodes. The backend
-application continues to receive the ingress router IP as its TCP peer.
+application sees the ingress router IP by default. Local-only TCP deployments can opt into `preserveClientIP` (see SUPPORT.md for port restrictions).
 
 Use the exact kernel requirements in [SUPPORT.md](SUPPORT.md). The named AL2023
 build has isolated VM evidence; a chart render or that VM run does not establish

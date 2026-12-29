@@ -74,11 +74,12 @@ class HelmAffinityTests(unittest.TestCase):
     def test_service_controls(self):
         values = self.enabled()
         opts = values["vtep"]["experimentalReturnAffinity"]
-        opts.update(udp=True, serviceMapMax=16384, nodePort=True, clusterIP=True, drainingPeers=["192.0.2.1"])
+        opts.update(preserveClientIP=True, udp=True, serviceMapMax=16384, nodePort=True, clusterIP=True, drainingPeers=["192.0.2.1"])
         self.assertIn("requires bpf.lbExternalClusterIP", self.render(values, check=False).stderr)
         values.setdefault("bpf", {})["lbExternalClusterIP"] = True
         config = yaml.safe_load(self.render(values).stdout)["data"]
         self.assertEqual(config["vtep-service-udp"], "true")
+        self.assertEqual(config["vtep-service-preserve-client-ip"], "true")
         self.assertEqual(config["vtep-service-map-max"], "16384")
         self.assertEqual(config["vtep-service-node-port"], "true")
         self.assertEqual(config["vtep-service-cluster-ip"], "true")
@@ -93,6 +94,7 @@ class HelmAffinityTests(unittest.TestCase):
         config = yaml.safe_load(self.render(values).stdout)["data"]
         self.assertEqual(config["vtep-service-peer-identities"], peers)
         self.assertEqual(config["vtep-service-udp"], "false")
+        self.assertEqual(config["vtep-service-preserve-client-ip"], "false")
         self.assertNotIn("fixed-identity-mapping", config)
         result = self.render(values | {"loadBalancer": {"mode": "dsr"}}, check=False)
         self.assertNotEqual(result.returncode, 0)

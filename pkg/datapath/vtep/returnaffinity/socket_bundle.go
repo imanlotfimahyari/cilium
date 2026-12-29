@@ -26,16 +26,14 @@ const (
 	ServiceReverseMap  = "cilium_vtep_svc_rev4"
 	ServiceIdentityMap = "cilium_vtep_svc_ids"
 	TimewaitOwnerMap   = "vtep_tw_owners"
-	TimewaitLifeMap    = "vtep_tw_stats"
 	TimewaitScopeMap   = "tw_reply_scope"
 	TimewaitPacketMap  = "tw_output_packet"
 	TimewaitProofMap   = "cilium_vtep_tw_proof4"
-	TimewaitStatsMap   = "tw_packet_stats"
 	CookieLedgerMap    = "cookie_peer_ledger"
 	CookieACKMap       = "cilium_vtep_ck_ack4"
 	CookieChildMap     = "vtep_ck_child4"
 	CookiePacketMap    = "ck_output_packet"
-	CookieStatsMap     = "vtep_ck_stats"
+	EventMap           = "vtep_events"
 	SocketSchemaMap    = "cilium_vtep_sock_schema"
 )
 
@@ -47,7 +45,7 @@ type socketSchema struct {
 	Magic      uint64
 }
 
-var currentSocketSchema = socketSchema{Version: 8, ServiceMax: 4096, Magic: 0x56544550534f434b}
+var currentSocketSchema = socketSchema{Version: 9, ServiceMax: 4096, Magic: 0x56544550534f434b}
 
 // SocketBundle owns descriptors, not socket lifetimes. Closing it preserves all
 // pins and actual kernel map identities. The caller must serialize controllers
@@ -73,19 +71,17 @@ func sizedSocketMapSpecs(capacity, serviceMax uint32) []*ebpf.MapSpec {
 		{Name: SocketOwnerMap, Type: ebpf.SkStorage, KeySize: 4, ValueSize: 32, Flags: unix.BPF_F_NO_PREALLOC},
 		{Name: SocketPeerMap, Type: ebpf.Hash, KeySize: 4, ValueSize: 8, MaxEntries: 64},
 		{Name: ServiceForwardMap, Type: ebpf.Hash, KeySize: 24, ValueSize: 8, MaxEntries: serviceMax},
-		{Name: ServiceReverseMap, Type: ebpf.Hash, KeySize: 12, ValueSize: 56, MaxEntries: serviceMax},
+		{Name: ServiceReverseMap, Type: ebpf.Hash, KeySize: 12, ValueSize: 64, MaxEntries: serviceMax},
 		{Name: ServiceIdentityMap, Type: ebpf.Hash, KeySize: 4, ValueSize: 1, MaxEntries: 64},
 		{Name: TimewaitOwnerMap, Type: ebpf.Hash, KeySize: 8, ValueSize: 48, MaxEntries: capacity},
-		{Name: TimewaitLifeMap, Type: ebpf.Array, KeySize: 4, ValueSize: 24, MaxEntries: 1},
 		{Name: TimewaitScopeMap, Type: ebpf.PerCPUArray, KeySize: 4, ValueSize: 72, MaxEntries: 1},
 		{Name: TimewaitPacketMap, Type: ebpf.Hash, KeySize: 8, ValueSize: 56, MaxEntries: capacity},
 		{Name: TimewaitProofMap, Type: ebpf.Hash, KeySize: 16, ValueSize: 64, MaxEntries: capacity},
-		{Name: TimewaitStatsMap, Type: ebpf.Array, KeySize: 4, ValueSize: 32, MaxEntries: 1},
 		{Name: CookieLedgerMap, Type: ebpf.Hash, KeySize: 40, ValueSize: 32, MaxEntries: capacity},
 		{Name: CookieACKMap, Type: ebpf.Hash, KeySize: 16, ValueSize: 56, MaxEntries: capacity},
 		{Name: CookieChildMap, Type: ebpf.SkStorage, KeySize: 4, ValueSize: 56, Flags: unix.BPF_F_NO_PREALLOC},
 		{Name: CookiePacketMap, Type: ebpf.Hash, KeySize: 8, ValueSize: 56, MaxEntries: capacity},
-		{Name: CookieStatsMap, Type: ebpf.Array, KeySize: 4, ValueSize: 64, MaxEntries: 1},
+		{Name: EventMap, Type: ebpf.Array, KeySize: 4, ValueSize: 64, MaxEntries: 3},
 		{Name: SocketSchemaMap, Type: ebpf.Array, KeySize: 4, ValueSize: 16, MaxEntries: 1},
 	}
 }

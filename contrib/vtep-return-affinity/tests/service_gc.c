@@ -3,6 +3,7 @@
 // This file was not reviewed by a human before submission.
 // Host fixture: inject helper failures into the actual BPF collector.
 #include <assert.h>
+#include <stdbool.h>
 #include <stdint.h>
 #include <errno.h>
 #define __u8 uint8_t

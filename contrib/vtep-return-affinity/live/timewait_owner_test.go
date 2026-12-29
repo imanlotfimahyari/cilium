@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package live
 
@@ -23,7 +24,10 @@ type timewaitOwner struct {
 	Flow  handoffFlow
 }
 
-type timewaitStats struct{ Transferred, Rejected, Freed uint64 }
+type timewaitStats struct {
+	Transferred, Rejected, Freed uint64
+	_                            [5]uint64
+}
 
 // This experiment does not change forwarding. It tests the actual kernel
 // full-socket -> TIME-WAIT handoff and final-reference destruction callbacks.
@@ -71,7 +75,7 @@ func testTIMEWAITOwnershipLifetime(t *testing.T, mapped bool) {
 		t.Fatal(err)
 	}
 	defer os.RemoveAll(pins)
-	for _, name := range []string{"vtep_tw_owners", "vtep_tw_stats"} {
+	for _, name := range []string{"vtep_tw_owners", "vtep_events"} {
 		if err := coll.Maps[name].Pin(filepath.Join(pins, name)); err != nil {
 			t.Fatal(err)
 		}
@@ -169,7 +173,7 @@ func testTIMEWAITOwnershipLifetime(t *testing.T, mapped bool) {
 	}
 	beforeID, _ := beforeInfo.ID()
 	coll.Close()
-	for _, name := range []string{"vtep_tw_owners", "vtep_tw_stats"} {
+	for _, name := range []string{"vtep_tw_owners", "vtep_events"} {
 		m, err := ebpf.LoadPinnedMap(filepath.Join(pins, name), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -220,7 +224,7 @@ func testTIMEWAITOwnershipLifetime(t *testing.T, mapped bool) {
 		assertOwner(owner, 48201+i)
 	}
 	var stats timewaitStats
-	if err := coll.Maps["vtep_tw_stats"].Lookup(uint32(0), &stats); err != nil || stats.Transferred != 8 || stats.Rejected != 1 {
+	if err := coll.Maps["vtep_events"].Lookup(uint32(1), &stats); err != nil || stats.Transferred != 8 || stats.Rejected != 1 {
 		t.Fatalf("handoff/capacity evidence: %+v err=%v", stats, err)
 	}
 
@@ -257,7 +261,7 @@ func testTIMEWAITOwnershipLifetime(t *testing.T, mapped bool) {
 	if _, err := lookup(first.Cookie); !errors.Is(err, ebpf.ErrKeyNotExist) {
 		t.Fatal("reused tuple resurrected the old owner")
 	}
-	if err := coll.Maps["vtep_tw_stats"].Lookup(uint32(0), &stats); err != nil || stats.Transferred != 9 || stats.Freed != 1 || stats.Rejected != 1 {
+	if err := coll.Maps["vtep_events"].Lookup(uint32(1), &stats); err != nil || stats.Transferred != 9 || stats.Freed != 1 || stats.Rejected != 1 {
 		t.Fatalf("final lifetime evidence: %+v err=%v", stats, err)
 	}
 	t.Log("verified pre-publication transfer, FD-independent lifetime, pinned reload, non-evicting pressure, actual destruction and cross-peer exact tuple reuse")

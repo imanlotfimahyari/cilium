@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package live
 
@@ -148,7 +149,7 @@ func newAgentTimewait(t *testing.T, f *handoffFixture, root string) *agentTimewa
 		t.Fatal(err)
 	}
 	t.Cleanup(coll.Close)
-	for _, name := range []string{"cilium_vtep_sock4", "vtep_tw_owners", "tw_packet_stats", "cilium_vtep_tw_proof4", "cilium_vtep_nonce4"} {
+	for _, name := range []string{"cilium_vtep_sock4", "vtep_tw_owners", "vtep_events", "cilium_vtep_tw_proof4", "cilium_vtep_nonce4"} {
 		m, err := ebpf.LoadPinnedMap(agentMapPin(t, root, name), nil)
 		if err != nil {
 			t.Fatal(err)
@@ -288,7 +289,7 @@ func mergeAgentLinkIDs(g agentAffinityGraph) map[string]link.ID {
 
 func openAgentCookieStats(t *testing.T, root string) cookieForwardStats {
 	t.Helper()
-	m, err := ebpf.LoadPinnedMap(agentMapPin(t, root, "vtep_ck_stats"), nil)
+	m, err := ebpf.LoadPinnedMap(agentMapPin(t, root, "vtep_events"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

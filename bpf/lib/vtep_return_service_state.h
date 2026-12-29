@@ -29,6 +29,21 @@ static __always_inline __u64 vtep_service_deadline4(void)
 	return ktime_get_ns() + VTEP_SERVICE_QUIET_NS;
 }
 
+/* Only the passive child may arm a local close. A wire RST, a missing
+ * socket or a later child reusing the tuple is never sufficient evidence.
+ */
+static __always_inline bool
+vtep_service_child4(struct vtep_service_binding4 *binding, __u64 cookie, bool closing)
+{
+	if (!cookie || binding->backend_node || vtep_service_state4(binding))
+		return false;
+	if (!closing)
+		return !__sync_val_compare_and_swap(&binding->socket_cookie, 0, cookie);
+	if (__sync_val_compare_and_swap(&binding->socket_cookie, 0, 0) != cookie)
+		return false;
+	return !__sync_val_compare_and_swap(&binding->lifecycle, 0, vtep_service_deadline4());
+}
+
 #ifndef VTEP_SERVICE_COLLECTOR
 static __noinline bool
 vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *tcp,
@@ -44,6 +59,8 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 	    header_len > tcp_len)
 		return false;
 
+	if (tcp->syn && state && !(state & VTEP_SERVICE_PENDING))
+		return false;
 	if (tcp->syn && (tcp->fin || tcp->rst ||
 			 (reply ? (!tcp->ack || ack != bpf_ntohl(binding->client_isn) + 1) :
 			  (tcp->ack || tcp->seq != binding->client_isn || header_len != tcp_len))))

@@ -52,12 +52,12 @@ func TestPrivilegedCapacityReadOnlyAndPressure(t *testing.T) {
 		return report
 	}
 	t.Run("empty_bundle_and_aggregate_counters", func(t *testing.T) {
-		stats := struct{ Scopes, Packets, Stamps, Pressure uint64 }{11, 12, 13, 14}
-		if err := maps[TimewaitStatsMap].Update(uint32(0), stats, ebpf.UpdateAny); err != nil {
+		stats := [8]uint64{11, 12, 13, 14}
+		if err := maps[EventMap].Update(uint32(2), stats, ebpf.UpdateAny); err != nil {
 			t.Fatal(err)
 		}
 		cookie := [8]uint64{21, 22, 23, 24, 25, 26, 27, 28}
-		if err := maps[CookieStatsMap].Update(uint32(0), cookie, ebpf.UpdateAny); err != nil {
+		if err := maps[EventMap].Update(uint32(0), cookie, ebpf.UpdateAny); err != nil {
 			t.Fatal(err)
 		}
 		r := inspect(t)

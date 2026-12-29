@@ -11,7 +11,7 @@ import (
 
 func TestServiceAdmission(t *testing.T) {
 	c := NewController(nil, ControllerConfig{Enabled: true})
-	p := Peer{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}, ServiceIdentity: 128, ServiceFlags: PeerNodePort | PeerClusterIP}
+	p := Peer{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}, ServiceIdentity: 128, ServiceFlags: PeerNodePort | PeerClusterIP | PeerUDP | PeerPreserve}
 	if err := c.ConfigurePeers([]Peer{p}); err != nil {
 		t.Fatal(err)
 	}
@@ -29,14 +29,14 @@ func TestServiceAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	v := c.peerValue(p)
-	if binary.NativeEndian.Uint16(v[6:]) != 0x780 {
+	if binary.NativeEndian.Uint16(v[6:]) != 0x1f80 {
 		t.Fatal("tenant or drain bits lost")
 	}
 	if err := c.ConfigureAdmission(16384, nil); err != nil {
 		t.Fatal(err)
 	}
 	v = c.peerValue(p)
-	if binary.NativeEndian.Uint16(v[6:]) != 0x680 {
+	if binary.NativeEndian.Uint16(v[6:]) != 0x1e80 {
 		t.Fatal("resume changed tenant or frontend permissions")
 	}
 	for _, m := range sizedSocketMapSpecs(SocketCapacity, c.serviceMax) {

@@ -40,6 +40,11 @@ type serviceFrontend struct {
 
 func serviceCases(t *testing.T, geneve, remote bool) {
 	if !remote {
+		for _, cookies := range []bool{false, true} {
+			t.Run("preserved-client", func(t *testing.T) {
+				localService(t, geneve, cookies, serviceFrontend{"Preserve", 1<<5 | 1<<6, 1 << 12})
+			})
+		}
 		t.Run("UDP-local", func(t *testing.T) {
 			localService(t, geneve, false, serviceFrontend{"UDP", 1<<5 | 1<<6, 1 << 11})
 		})
@@ -70,6 +75,9 @@ func exerciseService(t *testing.T, cookies bool, frontend serviceFrontend, entry
 	var runtime *ebpf.Collection
 	if cookies {
 		runtime = forceServiceOrDirectCookies(t, backend)
+	}
+	if frontend.name == "Preserve" {
+		router = netip.MustParseAddr("203.0.113.9")
 	}
 	checkServicePeers(t, frontend, entry, backend, in, out, router, vip)
 	if cookies {
@@ -215,7 +223,7 @@ func checkServicePeers(t *testing.T, frontend serviceFrontend, entry, backend *h
 		t.Cleanup(func() { server.Close() })
 		from := server.RemoteAddr().(*net.TCPAddr)
 		if !from.IP.Equal(net.IP(router.AsSlice())) || from.Port < 10000 || from.Port > 19999 {
-			t.Fatalf("expected ingress router SNAT, got %s", from)
+			t.Fatalf("unexpected translated TCP peer, got %s", from)
 		}
 		if owner := backend.owner(t, server); owner.Origin != 3 || owner.Peer != wireIP(entry.under[i].ip) {
 			t.Fatalf("wrong backend socket owner: %+v", owner)
@@ -350,9 +358,9 @@ type serviceReplyKey struct {
 }
 
 type serviceBinding struct {
-	Request                          [24]byte
-	BackendNode, ClientISN           [4]byte
-	Lifecycle, ClientFIN, BackendFIN uint64
+	Request                                        [24]byte
+	BackendNode, ClientISN                         [4]byte
+	Lifecycle, ClientFIN, BackendFIN, SocketCookie uint64
 }
 
 func testServiceCollection(t *testing.T, overlay *ebpf.Collection) {
@@ -405,6 +413,9 @@ func testServiceCollection(t *testing.T, overlay *ebpf.Collection) {
 	for iter.Next(&key, &binding) {
 		state := binding.Lifecycle
 		if state == 0 {
+			if binding.BackendNode == [4]byte{} && binding.SocketCookie == 0 {
+				t.Fatal("active local binding has no passive child")
+			}
 			active++
 			continue
 		}
@@ -412,7 +423,7 @@ func testServiceCollection(t *testing.T, overlay *ebpf.Collection) {
 			deadline > now+uint64(121*time.Second) {
 			t.Fatalf("binding has unexpected quiet deadline: %d", deadline)
 		}
-		if state&opening == 0 && (binding.ClientFIN&finAcked == 0 || binding.BackendFIN&finAcked == 0) {
+		if state&opening == 0 && binding.SocketCookie == 0 && (binding.ClientFIN&finAcked == 0 || binding.BackendFIN&finAcked == 0) {
 			t.Fatal("closing binding was missing an acknowledged FIN")
 		}
 		binding.Lifecycle = state&opening | (now - 1)
@@ -462,6 +473,7 @@ func attachServiceOverlay(t *testing.T, f *handoffFixture, router netip.Addr, ge
 	copy(mac[:], f.nodeVTEP.Attrs().HardwareAddr)
 	for name, value := range map[string]any{
 		"service_tunnel_ifindex":           uint32(f.nodeVTEP.Attrs().Index),
+		"__config_vtep_mask":               wireIP(net.ParseIP("255.255.255.0")),
 		"__config_interface_mac":           mac,
 		"__config_enable_bpf_host_routing": true,
 		"__config_enable_nodeport":         true,
@@ -474,7 +486,7 @@ func attachServiceOverlay(t *testing.T, f *handoffFixture, router netip.Addr, ge
 		}
 	}
 	replacements := make(map[string]*ebpf.Map)
-	for _, name := range []string{"cilium_vtep_peers4", "cilium_vtep_svc_fwd4", "cilium_vtep_svc_rev4", "vtep_ck_stats"} {
+	for _, name := range []string{"cilium_vtep_map", "cilium_vtep_peers4", "cilium_vtep_svc_fwd4", "cilium_vtep_svc_rev4", "vtep_events"} {
 		replacements[name] = f.collection.Maps[name]
 	}
 	overlay, commit, err := bpf.LoadCollection(slog.New(slog.NewTextHandler(io.Discard, nil)), spec,

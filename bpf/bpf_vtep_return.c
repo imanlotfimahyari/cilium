@@ -1,5 +1,6 @@
 //go:build ignore
 
+// This file was not reviewed by a human before submission.
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
 
@@ -10,6 +11,7 @@
 #include "lib/vtep_return_cookie_producer.h"
 #define VTEP_SERVICE_COLLECTOR 1
 #include "lib/vtep_return_service_state.h"
+#include "lib/vtep_return_service_close.h"
 #endif
 #include "lib/vtep_return_timewait_producer.h"
 
@@ -39,6 +41,7 @@ int cil_vtep_sockops(struct bpf_sock_ops *ctx)
 	if (!vtep_socket_control4(get_netns_cookie(ctx), &control))
 		return 1;
 	vtep_socket_sockops4(ctx);
+	vtep_service_sockops4(ctx);
 	return 1;
 }
 

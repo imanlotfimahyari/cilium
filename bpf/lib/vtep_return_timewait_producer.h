@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 
 #pragma once
 
@@ -25,23 +26,11 @@ struct {
 	__type(value, struct tw_reply);
 } tw_output_packet __section_maps_btf;
 
-struct tw_packet_stats {
-	__u64 scopes, packets, stamps, pressure;
-};
-
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);
-	__type(key, __u32);
-	__type(value, struct tw_packet_stats);
-} tw_packet_stats __section_maps_btf;
-
 static __always_inline struct tw_packet_stats *tw_stats(void)
 {
-	__u32 zero = 0;
+	__u32 slot = VTEP_EVENTS_PACKET;
 
-	return map_lookup_elem(&tw_packet_stats, &zero);
+	return map_lookup_elem(&vtep_events, &slot);
 }
 
 /* TIME-WAIT callers run with BH disabled on the validated Linux 6.8 path.

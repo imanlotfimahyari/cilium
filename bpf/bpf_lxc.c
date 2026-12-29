@@ -762,11 +762,12 @@ lxc_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, enum ct_statu
 	int l4_off = ETH_HLEN + ipv4_hdrlen(ip4);
 	int ret;
 
-	if ((ip4->protocol != IPPROTO_TCP && ip4->protocol != IPPROTO_UDP) ||
-	    ip4->daddr != CONFIG(router_ipv4).be32)
+	bool router = ip4->daddr == CONFIG(router_ipv4).be32;
+
+	if (ip4->protocol != IPPROTO_TCP && !(router && ip4->protocol == IPPROTO_UDP))
 		return CTX_ACT_OK;
 	if (ipfrag_is_fragment(fraginfo))
-		return DROP_FRAG_NOSUPPORT;
+		return router ? DROP_FRAG_NOSUPPORT : CTX_ACT_OK;
 	ret = lb4_extract_tuple(ctx, ip4, fraginfo, l4_off, &tuple);
 	if (IS_ERR(ret))
 		return ret;
@@ -775,6 +776,11 @@ lxc_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, enum ct_statu
 		return CTX_ACT_OK;
 
 	binding = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
+	if (!router && !binding)
+		return CTX_ACT_OK;
+	if (binding && !router &&
+	    (!binding->request.preserve || binding->request.client != ip4->daddr))
+		return DROP_NAT_NO_MAPPING;
 	/* Unrelated UDP to the router must retain its ordinary path. */
 	if (ip4->protocol == IPPROTO_UDP &&
 	    (!binding || binding->request.protocol != IPPROTO_UDP))

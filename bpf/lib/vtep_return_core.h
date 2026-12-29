@@ -190,5 +190,14 @@ vtep_core_reply4(struct __ctx_buff *ctx, struct trace_ctx *trace)
 	if (IS_ERR(ret))
 		return ret;
 
+	/* Local port-only translation must already have consumed the
+	 * reply. A missing reverse binding must never route natively.
+	 */
+	if (service) {
+		const struct vtep_socket_peer *gateway = map_lookup_elem(&cilium_vtep_peers4, &peer);
+
+		if (!gateway || (gateway->service_identity & VTEP_PEER_PRESERVE))
+			return DROP_NAT_NO_MAPPING;
+	}
 	return vtep_core_forward_reply4(ctx, trace, service ? 0 : peer);
 }

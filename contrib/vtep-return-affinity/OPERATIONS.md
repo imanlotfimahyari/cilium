@@ -52,7 +52,7 @@ The diagnostic does not itself add packet-path counters or change schemas.
 
 ## Map review
 
-Schema 8 has 20 BPF maps plus one schema marker. All bounded transient ownership/proof maps are
+Schema 9 has 18 BPF maps plus one schema marker. All bounded transient ownership/proof maps are
 non-evicting hashes. Full capacity rejects new work; it must not retarget or
 evict surviving authority. These entry limits are not total kernel memory bounds.
 
@@ -68,16 +68,14 @@ evict surviving authority. These entry limits are not total kernel memory bounds
 | cilium_vtep_svc_rev4 | Same as forward | Retains reverse reservations; pending and confirmed close deadlines, no established idle eviction |
 | cilium_vtep_svc_ids | 64 | Reject tenant identities supplied as tunnel identities |
 | vtep_tw_owners | 4,096 | Exact TIME-WAIT incarnation; failed transfer leaves replies without authority |
-| vtep_tw_stats | One array slot | Transfer/rejection/destruction counters |
 | tw_reply_scope | One slot per CPU | Nested ACK scope, not connection capacity |
 | tw_output_packet | 4,096 | Exact constructed skb association; failed insertion rejects that handoff |
 | cilium_vtep_tw_proof4 | 4,096 | One-time queued ACK proof; full rejects new stamps |
-| tw_packet_stats | One array slot | Packet/proof counters and combined insertion pressure |
 | cookie_peer_ledger | 4,096 | First-peer cookie authority and consumed/quarantined tombstones; held for the full kernel acceptance window |
 | cilium_vtep_ck_ack4 | 4,096 | One-time post-policy ACK evidence; pressure refuses new handoffs |
 | vtep_ck_child4 | Per-socket storage | Temporary proof on the exact kernel-created child; allocation failure grants no ownership |
 | ck_output_packet | 4,096 | Exact cookie SYN-ACK skb evidence; released at actual skb teardown |
-| vtep_ck_stats | One array slot | Cookie, admission, reservation and unproven reply counters |
+| vtep_events | Three 64-byte slots | Cookie/Service, TIME-WAIT lifecycle and TIME-WAIT packet/proof counters |
 | cilium_vtep_sock_schema | One array slot | Version/compatibility marker |
 
 Journal admission history is independently bounded to 8,192 memberships/ranges;

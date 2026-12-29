@@ -2875,6 +2875,8 @@ vtep:
     drainingPeers: []
     # -- Local IPv4 UDP LoadBalancer only. Every distinct tuple reserves capacity until drain.
     udp: false
+    # -- Keep the original IPv4 client address for local TCP backends only.
+    preserveClientIP: false
     # -- Permit routable IPv4 TCP NodePort frontends with Cluster traffic policy.
     nodePort: false
     # -- Permit externally routable IPv4 TCP ClusterIPs. Requires bpf.lbExternalClusterIP.

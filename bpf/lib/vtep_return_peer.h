@@ -11,6 +11,7 @@
 #define VTEP_PEER_NODEPORT 0x200
 #define VTEP_PEER_CLUSTERIP 0x400
 #define VTEP_PEER_UDP 0x800
+#define VTEP_PEER_PRESERVE 0x1000
 
 struct vtep_socket_peer {
 	__u8 mac[6];

@@ -58,6 +58,18 @@ int main(void)
 		assert(vtep_service_track4(&binding, &ack, 20, false));
 	printf("host established ACK state tracker only: %.1f ns/op\n",
 	       1e9 * (clock() - start) / CLOCKS_PER_SEC / iterations);
+	assert(!vtep_service_child4(&binding, 0, false));
+	assert(vtep_service_child4(&binding, 42, false));
+	assert(!vtep_service_child4(&binding, 43, false));
+	assert(!vtep_service_child4(&binding, 43, true));
+	assert(!binding.lifecycle);
+	binding.backend_node = 1;
+	assert(!vtep_service_child4(&binding, 42, true));
+	binding.backend_node = 0;
+	assert(vtep_service_child4(&binding, 42, true));
+	assert(binding.lifecycle == now + VTEP_SERVICE_QUIET_NS);
+	assert(!vtep_service_child4(&binding, 42, true));
+	assert(!vtep_service_track4(&binding, &synack, 20, true));
 	binding.lifecycle = VTEP_SERVICE_COLLECTING;
 	assert(!vtep_service_track4(&binding, &ack, 20, false));
 	return 0;

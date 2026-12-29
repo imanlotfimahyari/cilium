@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package live
 
@@ -90,8 +91,11 @@ func attachTIMEWAITPackets(t *testing.T, f *handoffFixture) *ebpf.Collection {
 func readTWPacketStats(t *testing.T, coll *ebpf.Collection) twPacketStats {
 	t.Helper()
 	var stats twPacketStats
-	var runtime struct{ Scopes, Packets, Stamps, Pressure uint64 }
-	if err := coll.Maps["tw_packet_stats"].Lookup(uint32(0), &runtime); err != nil {
+	var runtime struct {
+		Scopes, Packets, Stamps, Pressure uint64
+		_                                 [4]uint64
+	}
+	if err := coll.Maps["vtep_events"].Lookup(uint32(2), &runtime); err != nil {
 		t.Fatal(err)
 	}
 	stats.Scopes, stats.Packets, stats.Stamps, stats.Pressure = runtime.Scopes, runtime.Packets, runtime.Stamps, runtime.Pressure

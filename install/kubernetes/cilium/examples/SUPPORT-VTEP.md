@@ -11,7 +11,7 @@ only their named checkpoints.
 Integration snapshot: upstream `a6620aa8fede33c2e245ab3d35f39b992047518a`,
 29 December 2026, on `experimental/vtep-return-affinity-lab-v29`.
 Earlier Geneve packet evidence is from isolated Debian and AL2023 VM fixtures.
-Schema 8 distinguishes Service requests by transport protocol. Re-run all packet cases
+Schema 9 consolidates event maps and records local child cookies. It distinguishes Service requests by transport protocol. Re-run all packet cases
 before using this revision; prior results are not validation of the new paths.
 This is an experimental, default-off personal-fork feature.
 
@@ -28,7 +28,7 @@ This is an experimental, default-off personal-fork feature.
 | Local IPv4 UDP LoadBalancer | Opt-in with protocol-specific forward keys, exclusive router ports, policy and reply CT validation | Two-peer VXLAN and Geneve tests added, kernel runs pending |
 | Service SYN cookies | Exact peer and Service origin checked at issuance, ACK, child and reply on both overlays | Forced-cookie tests added, kernel and restart runs pending |
 | Service tenant ingress policy | Optional user-reserved Cilium policy identity per exact peer, applied after local binding or remote relay verification | Isolated packet fixtures cover overlapping client tuples and per-tenant policy denial. Kubernetes policy selector deployment is pending |
-| Service binding reclamation | Collector removes unanswered SYNs, unconfirmed SYN-ACKs and acknowledged bidirectional FIN closes after a 120-second quiet period. Active bindings have no idle eviction | Isolated fixtures exercise both eligible states and preserve active traffic. Production churn and delayed-packet bounds remain unmeasured |
+| Service binding reclamation | Collector removes unanswered SYNs, unconfirmed SYN-ACKs and completed FIN exchanges or verified local socket closes after a 120-second quiet period. Active bindings have no idle eviction | Isolated fixtures exercise both eligible states and preserve active traffic. Production churn and delayed-packet bounds remain unmeasured |
 | AF_INET and AF_INET6 listeners accepting IPv4 | Present; both mapped addresses checked against kernel IPv4 fields | Tested in isolated fixtures; IPv6 forwarding is outside scope |
 | TIME-WAIT pure IPv4 ACK replies | Present; exact socket-incarnation transfer and one-time packet proof | Tested with queued ACKs, tuple reuse, policy/CT, duplicates and GC under the reviewed buffering contract |
 | Trusted external VXLAN SYN cookies | Present; SYN/SYN-ACK/ACK evidence binds the exact kernel-created child | Earlier lifecycle/pressure evidence at v24-v29; exact AL2023 forced-cookie IPv4 and IPv4-mapped IPv6 fixtures also pass |
@@ -55,12 +55,12 @@ respective checkpoints.
 | Selection | Newly created eligible synchronous CNI endpoints; recreate existing pods to opt in; install hooks before listening |
 | Peers | Exact configured outer IP/tunnel MAC pairs; client ranges separate from node/pod/Service ranges; underlay must enforce trusted origins |
 | Configuration lifecycle | Startup-only flag; explicit agent rollout; peer admission can pause on restart; identity, MAC and address remain frozen; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
-| State compatibility | Canonical map schema 8 and journal format 2. Drain and disable schema 7 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
+| State compatibility | Canonical map schema 9 and journal format 2. Drain and disable schema 8 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
 
 Exact peer matching relies on trusted underlay origins. Configure underlay
 source enforcement for the admitted external endpoints and cluster node peers.
 
-Both backend placements see the ingress Cilium router IP as the TCP client.
+By default both backend placements see the ingress Cilium router IP as the TCP client.
 Service source ranges use the original client IP before NAT. Pod ingress
 policy defaults to WORLD. To distinguish tenants, configure identical
 `vtep-service-peer-identities` entries (`peerIPv4=ID=vtep-tenant-name`) on
@@ -105,6 +105,7 @@ Only apply them with the patched agent and existing prerequisites above.
 | --- | --- | --- |
 | `serviceMapMax` | 4096 | 256–65536 entries in **each** non-evicting Service map. Resize only after draining and disabling with the old configuration. The schema records the size and restore checks both maps. |
 | `drainingPeers` | [] | List of exact configured peers. Roll the agent to stop new Service reservations and direct inbound SYN admissions. Existing bindings still forward. Remove from this list and restart to resume. |
+| `preserveClientIP` | false | TCP only. Translate the client port but retain its IPv4 address. Requires local backends only; a remote selection is rejected without retry. |
 | `udp` | false | IPv4 UDP LoadBalancer with a local backend only; no automatic expiry. Reserve UDP ports 10000–19999 on the router as well. |
 | `nodePort` | false | Allow routable NodePort entries in the Cilium LB map. Does not advertise node addresses. |
 | `clusterIP` | false | Only externally routable ClusterIP entries. Requires `bpf.lbExternalClusterIP=true`, which also affects ordinary external traffic cluster-wide. Do not enable solely for a tenant without assessing that exposure. |
@@ -127,11 +128,16 @@ only local backends. UDP requires an existing reply CT verdict, an exact
 port reservation and matching protocol. It does not use TCP socket ownership.
 Stop senders and drain delayed datagrams before resetting state.
 
+With `preserveClientIP`, only use non-overlapping WORLD client ranges in the
+configured VTEP prefixes. Direct peer TCP sources must avoid ports 10000–19999.
+The client port still changes. Test policy and application attribution before use.
+The switch affects all participating gateways; drain before changing it.
+
 For TCP, an unanswered SYN or SYN-ACK expires after 120 seconds of quiet.
 The first client ACK at the expected sequence stops that expiry. This is
 conservative tracking, not proof the backend accepted the ACK. On
-an established flow, the collector requires both FINs and their matching
-ACKs, then 120 seconds of quiet before releasing the pair. Within quarantine,
+an established flow, either both acknowledged FINs or a local kernel TCP_CLOSE
+event for the exact recorded passive child starts 120 seconds of quiet before releasing the pair. Within quarantine,
 matching retransmissions can extend the deadline. A new lifetime accepts a
 SYN-ACK matching its client SYN. Tuple reuse assumes old packets leave the
 network within the quiet period. Established idle, reset and incomplete
@@ -143,7 +149,7 @@ survive a compatible agent restart. Collection pauses during agent outages.
 
 | Area | Limit |
 | --- | --- |
-| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, original client IP at the backend, general NAT, remote or direct-pod UDP affinity, UDP NodePort/ClusterIP, SCTP and DSR |
+| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, original client IP at remote backends, general NAT, remote or direct-pod UDP affinity, UDP NodePort/ClusterIP, SCTP and DSR |
 | Network integrations | netkit, endpoint routes, IPv6, IPsec/WireGuard, proxies/ztunnel, ClusterMesh Service relays and peer failover |
 | TCP paths | Native/ordinary-cluster SYN-cookie handshakes, SYN payload/TFO and general socketless data/reset replies |
 | Packet forms/buffering | IP options/fragments and arbitrary neighbor buffering/cloning/offload combinations outside the reviewed proof path |
@@ -164,7 +170,7 @@ historical checkpoints only.
   transient map counts are not a total kernel memory bound. Failed allocation
   grants no authority. Pressure can reject new handshakes/handoffs/proofs while
   existing owners remain intact. Agent outages pause collection.
-- The complete graph has 21 maps and eight tracing hooks, plus sockops,
+- The complete graph has 19 pins and eight tracing hooks, plus sockops,
   selected-pod ingress/pre-queue TCX hooks and endpoint retirement guards.
   No safe tracing-hook removal has been established.
 - Journal admissions plus exact retired-cookie ranges are capped at 8,192;
@@ -185,11 +191,11 @@ socket runtime. Drain and disable with the old agent before switching builds;
 do not mix versions. Earlier VM results are historical, not a verifier or
 live cluster pass for the new objects.
 
-The existing 21 pins include an agent-created schema marker and 20 BPF maps:
-six socket/peer maps, three Service maps, six TIME-WAIT maps and five cookie
-maps. Six tracing hooks cover TIME-WAIT and two cover cookies. Cleanup precedes
+The existing 19 pins include an agent-created schema marker and 18 BPF maps:
+six socket/peer maps, three Service maps, four TIME-WAIT maps, four cookie
+maps and one shared event array. Six tracing hooks cover TIME-WAIT and two cover cookies. Cleanup precedes
 producers during attachment; teardown reverses the order. The registry and
-ELF tests share one hook list. No pin or hook was removed.
+ELF tests share one hook list. Three counter pins now share one array.
 
 With the experiment and agent metrics enabled, inspect:
 - `cilium_vtep_return_sample_complete`: 0 means no trustworthy occupancy sample.

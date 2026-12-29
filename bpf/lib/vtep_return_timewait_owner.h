@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 
 #pragma once
 
@@ -45,17 +46,7 @@ struct {
 	__type(value, struct vtep_timewait_owner);
 } vtep_tw_owners __section_maps_btf;
 
-struct vtep_timewait_stats {
-	__u64 transferred, rejected, freed;
-};
-
-struct {
-	__uint(type, BPF_MAP_TYPE_ARRAY);
-	__uint(max_entries, 1);
-	__uint(pinning, LIBBPF_PIN_BY_NAME);
-	__type(key, __u32);
-	__type(value, struct vtep_timewait_stats);
-} vtep_tw_stats __section_maps_btf;
+#include "vtep_return_stats.h"
 
 static __always_inline bool
 vtep_tw_flow_matches(const struct vtep_socket_flow *flow, const struct sock_common *common)
@@ -78,13 +69,13 @@ int vtep_tw_transfer(__u64 *ctx)
 	struct vtep_socket_control control;
 	struct vtep_timewait_owner initial = {};
 	struct vtep_timewait_stats *stats;
-	__u32 zero = 0;
+	__u32 zero = VTEP_EVENTS_LIFE;
 	__u64 cookie;
 
 	owner = sk_storage_get(&cilium_vtep_sock4, (void *)sk, 0, 0);
 	if (!owner)
 		return 0; /* Unselected sockets do not consume experiment capacity. */
-	stats = map_lookup_elem(&vtep_tw_stats, &zero);
+	stats = map_lookup_elem(&vtep_events, &zero);
 	cookie = tw->__tw_common.skc_cookie.counter;
 	if (!cookie || cookie != owner->socket_cookie ||
 	    cookie != (__u64)sk->__sk_common.skc_cookie.counter ||
@@ -123,7 +114,7 @@ int vtep_tw_destroy(__u64 *ctx)
 	__u64 cookie = tw->__tw_common.skc_cookie.counter;
 	const struct vtep_timewait_owner *record;
 	struct vtep_timewait_stats *stats;
-	__u32 zero = 0;
+	__u32 zero = VTEP_EVENTS_LIFE;
 
 	if (!cookie)
 		return 0;
@@ -132,7 +123,7 @@ int vtep_tw_destroy(__u64 *ctx)
 	    !vtep_tw_flow_matches(&record->flow, &tw->__tw_common))
 		return 0;
 	if (!map_delete_elem(&vtep_tw_owners, &cookie)) {
-		stats = map_lookup_elem(&vtep_tw_stats, &zero);
+		stats = map_lookup_elem(&vtep_events, &zero);
 		if (stats)
 			__sync_fetch_and_add(&stats->freed, 1);
 	}

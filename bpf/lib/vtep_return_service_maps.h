@@ -17,7 +17,7 @@ struct vtep_service_request4 {
 	__be16 vip_port;
 	__be16 backend_port;
 	__u8 protocol;
-	__u8 pad;
+	__u8 preserve;
 };
 
 struct vtep_service_reply4 {
@@ -34,6 +34,7 @@ struct vtep_service_binding4 {
 	__u64 lifecycle;
 	__u64 client_fin;
 	__u64 backend_fin;
+	__u64 socket_cookie;
 };
 
 struct vtep_service_snat4 {

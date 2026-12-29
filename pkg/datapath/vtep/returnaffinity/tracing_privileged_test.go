@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package returnaffinity
 
@@ -97,7 +98,7 @@ func TestPrivilegedTracingRestartPreservesCompleteGraph(t *testing.T) {
 }
 
 func TestPrivilegedTracingRejectsPartialOrChangedState(t *testing.T) {
-	for _, scenario := range append(append([]string(nil), managedTracingHooks...), "proof_map", "schema_v1", "schema_v2", CookieLedgerMap, CookieACKMap, CookieChildMap, CookiePacketMap, CookieStatsMap, "changed_code", "wrong_maps") {
+	for _, scenario := range append(append([]string(nil), managedTracingHooks...), "proof_map", "schema_v1", "schema_v2", CookieLedgerMap, CookieACKMap, CookieChildMap, CookiePacketMap, EventMap, "changed_code", "wrong_maps") {
 		t.Run(scenario, func(t *testing.T) {
 			c, spec := tracingController(t)
 			var held link.Link
@@ -106,7 +107,7 @@ func TestPrivilegedTracingRejectsPartialOrChangedState(t *testing.T) {
 				if err := os.Remove(filepath.Join(c.cfg.Pins, "maps", TimewaitProofMap)); err != nil {
 					t.Fatal(err)
 				}
-			case CookieLedgerMap, CookieACKMap, CookieChildMap, CookiePacketMap, CookieStatsMap:
+			case CookieLedgerMap, CookieACKMap, CookieChildMap, CookiePacketMap, EventMap:
 				if err := os.Remove(filepath.Join(c.cfg.Pins, "maps", scenario)); err != nil {
 					t.Fatal(err)
 				}
@@ -155,7 +156,7 @@ func TestPrivilegedTracingRejectsPartialOrChangedState(t *testing.T) {
 				r.Close()
 				t.Fatal("unsafe restoration accepted")
 			}
-			if scenario == "proof_map" || scenario == CookieLedgerMap || scenario == CookieACKMap || scenario == CookieChildMap || scenario == CookiePacketMap || scenario == CookieStatsMap {
+			if scenario == "proof_map" || scenario == CookieLedgerMap || scenario == CookieACKMap || scenario == CookieChildMap || scenario == CookiePacketMap || scenario == EventMap {
 				name := scenario
 				if scenario == "proof_map" {
 					name = TimewaitProofMap

@@ -2405,6 +2405,18 @@ static __always_inline int nodeport_svc_lb4(struct __ctx_buff *ctx,
 			} else if (tuple->nexthdr != IPPROTO_TCP) {
 				return DROP_NO_SERVICE;
 			}
+			if (tuple->nexthdr == IPPROTO_TCP &&
+			    (gateway->service_identity & VTEP_PEER_PRESERVE)) {
+				struct vtep_key prefix = { .vtep_ip = tuple->saddr & CONFIG(vtep_mask) };
+				const struct remote_endpoint_info *client;
+
+				client = lookup_ip4_remote_endpoint(tuple->saddr, 0);
+				if (!tuple->saddr || tuple->saddr == CONFIG(router_ipv4).be32 ||
+				    !map_lookup_elem(&cilium_vtep_map, &prefix) ||
+				    (client && !identity_is_world(client->sec_identity)))
+					return DROP_INVALID_IDENTITY;
+				vtep_request.preserve = 1;
+			}
 			vtep_request.protocol = tuple->nexthdr;
 			if (ip4->ihl != 5 || ipfrag_is_fragment(fraginfo) ||
 			    lb4_svc_is_etp_local(svc) || __lb4_svc_is_l7_loadbalancer(svc) ||
@@ -2505,7 +2517,7 @@ static __always_inline int nodeport_svc_lb4(struct __ctx_buff *ctx,
 		if (vtep_request.peer) {
 			if (IS_ERR(ret) || cluster_id)
 				return IS_ERR(ret) ? ret : DROP_INVALID_CLUSTER_ID;
-			if (vtep_request.protocol == IPPROTO_UDP && !backend_local)
+			if ((vtep_request.protocol == IPPROTO_UDP || vtep_request.preserve) && !backend_local)
 				return DROP_NO_TUNNEL_ENDPOINT;
 			vtep_request.backend = tuple->daddr;
 			vtep_request.backend_port = tuple->sport;

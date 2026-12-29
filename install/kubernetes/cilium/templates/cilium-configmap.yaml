@@ -1357,6 +1357,7 @@ data:
 {{- if (dig "experimentalReturnAffinity" "enabled" false .Values.vtep) }}
   enable-experimental-vtep-return-affinity: "true"
   {{- with .Values.vtep.experimentalReturnAffinity }}
+  vtep-service-preserve-client-ip: {{ .preserveClientIP | quote }}
   vtep-service-udp: {{ .udp | quote }}
   vtep-service-map-max: {{ int .serviceMapMax | quote }}
   vtep-service-node-port: {{ .nodePort | quote }}

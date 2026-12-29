@@ -156,16 +156,22 @@ func InspectCapacity(ctx context.Context, mapDirectory string) (report CapacityR
 	}
 	// Counter names retain their actual meaning. Rejected TIME-WAIT transfers
 	// have several causes and must not be relabelled as map-full drops.
-	var life struct{ Transferred, Rejected, Freed uint64 }
-	var packet struct{ Scopes, Packets, Stamps, Pressure uint64 }
-	if err := errors.Join(bundle.maps[TimewaitLifeMap].Lookup(uint32(0), &life), bundle.maps[TimewaitStatsMap].Lookup(uint32(0), &packet)); err != nil {
+	var life struct {
+		Transferred, Rejected, Freed uint64
+		_                            [5]uint64
+	}
+	var packet struct {
+		Scopes, Packets, Stamps, Pressure uint64
+		_                                 [4]uint64
+	}
+	if err := errors.Join(bundle.maps[EventMap].Lookup(uint32(1), &life), bundle.maps[EventMap].Lookup(uint32(2), &packet)); err != nil {
 		report.Errors = append(report.Errors, "cannot read aggregate TIME-WAIT counters")
 	} else {
 		report.Counters = map[string]uint64{"timewait_transferred": life.Transferred, "timewait_rejected": life.Rejected, "timewait_freed": life.Freed,
 			"packet_scopes": packet.Scopes, "packets": packet.Packets, "proof_stamps": packet.Stamps, "packet_or_proof_insert_failures": packet.Pressure}
 	}
 	var cookie struct{ Issued, Bound, Rejected, Pressure, UnprovenReply, DrainRejected, ReservationFailed, MissingBinding uint64 }
-	if err := bundle.maps[CookieStatsMap].Lookup(uint32(0), &cookie); err != nil {
+	if err := bundle.maps[EventMap].Lookup(uint32(0), &cookie); err != nil {
 		report.Errors = append(report.Errors, "cannot read aggregate cookie counters")
 	} else {
 		if report.Counters == nil {
