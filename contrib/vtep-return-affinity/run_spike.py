@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 # Copyright Authors of Cilium
+# This file was not reviewed by a human before submission.
 
 """Compile the focused socket implementation and verify sampled flag-off code.
 
@@ -16,7 +17,7 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
-BASELINE = "2add8418b4121be58be881b1f8ae533205d78544"
+BASELINE = "a6620aa8fede33c2e245ab3d35f39b992047518a"
 
 def program_sections(path):
     """Compare executable ELF64 sections, excluding BTF/debug/type names."""
