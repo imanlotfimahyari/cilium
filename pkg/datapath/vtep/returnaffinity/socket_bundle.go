@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package returnaffinity
 
@@ -46,7 +47,7 @@ type socketSchema struct {
 	Magic    uint64
 }
 
-var currentSocketSchema = socketSchema{Version: 5, Magic: 0x56544550534f434b}
+var currentSocketSchema = socketSchema{Version: 6, Magic: 0x56544550534f434b}
 
 // SocketBundle owns descriptors, not socket lifetimes. Closing it preserves all
 // pins and actual kernel map identities. The caller must serialize controllers
@@ -75,7 +76,7 @@ func socketMapSpecs(capacity uint32) []*ebpf.MapSpec {
 		{Name: TimewaitPacketMap, Type: ebpf.Hash, KeySize: 8, ValueSize: 56, MaxEntries: capacity},
 		{Name: TimewaitProofMap, Type: ebpf.Hash, KeySize: 16, ValueSize: 64, MaxEntries: capacity},
 		{Name: TimewaitStatsMap, Type: ebpf.Array, KeySize: 4, ValueSize: 32, MaxEntries: 1},
-		{Name: CookieLedgerMap, Type: ebpf.Hash, KeySize: 40, ValueSize: 24, MaxEntries: capacity},
+		{Name: CookieLedgerMap, Type: ebpf.Hash, KeySize: 40, ValueSize: 32, MaxEntries: capacity},
 		{Name: CookieACKMap, Type: ebpf.Hash, KeySize: 16, ValueSize: 56, MaxEntries: capacity},
 		{Name: CookieChildMap, Type: ebpf.SkStorage, KeySize: 4, ValueSize: 56, Flags: unix.BPF_F_NO_PREALLOC},
 		{Name: CookiePacketMap, Type: ebpf.Hash, KeySize: 8, ValueSize: 56, MaxEntries: capacity},

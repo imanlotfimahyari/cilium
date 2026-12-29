@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 #pragma once
 
 #include "vtep_return_socket.h"
@@ -9,7 +10,7 @@
 struct vtep_cookie_ack {
 	struct cookie_peer_key key;
 	__be32 peer;
-	__u32 reserved;
+	__u32 origin;
 	__u64 expires_ns;
 };
 struct vtep_cookie_packet {
@@ -96,7 +97,7 @@ vtep_cookie_admit_ack4(struct __sk_buff *ctx, __u64 netns, __u32 origin, __be32 
 	record = map_lookup_elem(&cookie_peer_ledger, &ack.key);
 	if (!record || record->expires <= jiffies64())
 		return 0;
-	if (origin != VTEP_SOCKET_TUNNEL)
+	if (!peer || !vtep_socket_origin4(origin, peer) || record->origin != origin)
 		return -EPERM;
 	state = __sync_val_compare_and_swap(&record->state, 0, 0);
 	if (record->peer != peer || state == COOKIE_PEER_QUARANTINED || state == COOKIE_PEER_COLLECTING)
@@ -107,6 +108,7 @@ vtep_cookie_admit_ack4(struct __sk_buff *ctx, __u64 netns, __u32 origin, __be32 
 	    bpf_ntohs(ip->tot_len) < sizeof(*ip) + (__u32)tcp->doff * 4)
 		return -EPERM;
 	ack.peer = peer;
+	ack.origin = origin;
 	now = ktime_get_ns();
 	if (control.ticket_ttl_ns > ~0ULL - now)
 		return -EINVAL;
@@ -148,7 +150,7 @@ vtep_socket_cookie_established4(struct bpf_sock_ops *ctx, struct vtep_socket_own
 	proof = sk_storage_get(&vtep_ck_child4, sk, 0, 0);
 	if (!proof)
 		return 0;
-	if (proof->reserved || proof->expires_ns <= ktime_get_ns() ||
+	if (!vtep_socket_origin4(proof->origin, proof->peer) || proof->expires_ns <= ktime_get_ns() ||
 	    proof->key.netns != initial->netns_cookie || proof->key.generation != initial->generation ||
 	    proof->key.local != ctx->local_ip4 || proof->key.remote != ctx->remote_ip4 ||
 	    proof->key.local_port != bpf_htons((__u16)ctx->local_port) ||
@@ -156,7 +158,7 @@ vtep_socket_cookie_established4(struct bpf_sock_ops *ctx, struct vtep_socket_own
 	    !proof->peer || !map_lookup_elem(&cilium_vtep_peers4, &proof->peer))
 		return -EPERM;
 	initial->peer = proof->peer;
-	initial->origin = VTEP_SOCKET_TUNNEL;
+	initial->origin = proof->origin;
 	if (!vtep_socket_publish4(sk, initial))
 		return -EPERM;
 	sk_storage_delete(&vtep_ck_child4, sk);
@@ -195,22 +197,23 @@ vtep_cookie_reply4(struct __sk_buff *ctx, __u64 netns, __be32 *peer, bool consum
 		return VTEP_SOCKET_DROP;
 	ticket = map_lookup_elem(&cilium_vtep_admit4, &token);
 	if (!ticket || ticket->request_cookie || ticket->generation != control.generation ||
-	    ticket->expires_ns <= ktime_get_ns() || ticket->origin != VTEP_SOCKET_TUNNEL ||
+	    ticket->expires_ns <= ktime_get_ns() || !vtep_socket_origin4(ticket->origin, ticket->peer) ||
 	    !ticket->peer || ticket->flow.pod_addr != ip.saddr || ticket->flow.client_addr != ip.daddr ||
 	    ticket->flow.pod_port != tcp.source || ticket->flow.client_port != tcp.dest ||
 	    bpf_ntohl(ticket->flow.syn_seq) + 1 != bpf_ntohl(tcp.ack_seq))
 		return VTEP_SOCKET_DROP;
 	key = vtep_cookie_key4(netns, control.generation, &ip, &tcp, false);
 	record = map_lookup_elem(&cookie_peer_ledger, &key);
-	if (!record || record->peer != ticket->peer || record->expires <= jiffies64() ||
+	if (!record || record->peer != ticket->peer || record->origin != ticket->origin || record->expires <= jiffies64() ||
 	    __sync_val_compare_and_swap(&record->state, 0, 0) != COOKIE_PEER_ISSUED)
 		return VTEP_SOCKET_DROP;
+	__u32 origin = ticket->origin;
 	*peer = ticket->peer;
 	if (consume && map_delete_elem(&cilium_vtep_admit4, &token)) {
 		*peer = 0;
 		return VTEP_SOCKET_DROP;
 	}
-	return VTEP_SOCKET_REDIRECT;
+	return origin == VTEP_SOCKET_SERVICE ? VTEP_SOCKET_PASS : VTEP_SOCKET_REDIRECT;
 }
 
 static long vtep_cookie_collect_ack(void *map, const struct vtep_socket_key *key,
@@ -283,7 +286,7 @@ static __always_inline int vtep_cookie_pod_ingress4(struct __sk_buff *ctx, __u64
 		if (!token.token)
 			return -EPERM;
 		proof = map_lookup_elem(&cilium_vtep_ck_ack4, &token);
-		if (!proof || proof->reserved || proof->peer != record->peer ||
+		if (!proof || proof->origin != record->origin || proof->peer != record->peer ||
 		    proof->expires_ns <= ktime_get_ns() || memcmp(&key, &proof->key, sizeof(key)))
 			return -EPERM;
 	}
@@ -307,7 +310,7 @@ static __always_inline int vtep_cookie_pod_ingress4(struct __sk_buff *ctx, __u64
 		goto release;
 	owner = sk_storage_get(&cilium_vtep_sock4, full, 0, 0);
 	if (owner && owner->netns_cookie == netns && owner->generation == control.generation &&
-	    owner->socket_cookie && owner->origin == VTEP_SOCKET_TUNNEL && owner->peer == record->peer)
+	    owner->socket_cookie && owner->origin == record->origin && owner->peer == record->peer)
 		result = 0;
 release:
 	sk_release(found);

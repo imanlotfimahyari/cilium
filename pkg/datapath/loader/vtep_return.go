@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package loader
 
@@ -36,8 +37,8 @@ func (l *loader) initializeVTEPReturn(_ context.Context, cfg *config.Config, tc 
 		(protocol != tunnel.VXLAN && protocol != tunnel.Geneve) || tc.UnderlayProtocol() == tunnel.IPv6 {
 		return fmt.Errorf("experimental VTEP return affinity requires IPv4-only VXLAN or Geneve with veth with TCX and BPF host routing; endpoint routes, proxies and encryption are unsupported")
 	}
-	if protocol == tunnel.Geneve && cfg.LBConfig.DSRConfig.Enable {
-		return fmt.Errorf("experimental VTEP return affinity over Geneve requires DSR to be disabled")
+	if cfg.LBConfig.DSRConfig.Enable {
+		return fmt.Errorf("experimental VTEP return affinity requires DSR to be disabled")
 	}
 	f, err := dpbpf.Collections.Open("bpf_vtep_return.o")
 	if err != nil {

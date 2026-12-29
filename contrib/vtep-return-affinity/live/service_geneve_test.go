@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package live
 
@@ -25,22 +26,57 @@ import (
 	"github.com/cilium/cilium/pkg/u8proto"
 )
 
-func TestPrivilegedGeneveLocalService(t *testing.T) {
+func TestPrivilegedGeneveLocalService(t *testing.T)  { serviceCases(t, true, false) }
+func TestPrivilegedGeneveRemoteService(t *testing.T) { serviceCases(t, true, true) }
+func TestPrivilegedVXLANLocalService(t *testing.T)   { serviceCases(t, false, false) }
+func TestPrivilegedVXLANRemoteService(t *testing.T)  { serviceCases(t, false, true) }
+
+func serviceCases(t *testing.T, geneve, remote bool) {
+	for _, cookies := range []bool{false, true} {
+		name := "ordinary"
+		if cookies {
+			name = "forced-cookies"
+		}
+		t.Run(name, func(t *testing.T) {
+			if remote {
+				remoteService(t, geneve, cookies)
+			} else {
+				localService(t, geneve, cookies)
+			}
+		})
+	}
+}
+
+func exerciseService(t *testing.T, cookies bool, entry, backend *handoffFixture, in, out *ebpf.Collection, router, vip netip.Addr) {
+	t.Helper()
+	var runtime *ebpf.Collection
+	if cookies {
+		runtime = forceServiceOrDirectCookies(t, backend)
+	}
+	checkServicePeers(t, entry, backend, in, out, router, vip)
+	if cookies {
+		if stats := readCookieForwardStats(t, runtime); stats.Issued < 2 || stats.Bound < 2 {
+			t.Fatalf("Service did not prove both cookie children: %+v", stats)
+		}
+	}
+}
+
+func localService(t *testing.T, geneve, cookies bool) {
 	router := netip.MustParseAddr("198.51.100.1")
-	f := newHandoffListenerFixtureWithTunnel(t, tcpModeObject(t, "VTEP_RETURN_SERVICE_CORE_OBJECT"), false, true)
-	overlay := attachServiceOverlay(t, f, router)
+	f := newHandoffListenerFixtureWithTunnel(t, tcpModeObject(t, "VTEP_RETURN_SERVICE_CORE_OBJECT"), false, geneve)
+	overlay := attachServiceOverlay(t, f, router, geneve)
 	vip := netip.MustParseAddr("203.0.113.200")
 	putService(t, overlay, vip, 8443, [4]byte(f.pod.ip.To4()))
 	registerServicePod(t, f, overlay)
-	checkServicePeers(t, f, f, overlay, overlay, router, vip)
+	exerciseService(t, cookies, f, f, overlay, overlay, router, vip)
 }
 
-func TestPrivilegedGeneveRemoteService(t *testing.T) {
+func remoteService(t *testing.T, geneve, cookies bool) {
 	router := netip.MustParseAddr("192.0.2.100")
 	backendRouter := netip.MustParseAddr("198.51.100.1")
 	object := tcpModeObject(t, "VTEP_RETURN_SERVICE_CORE_OBJECT")
-	entry := newHandoffListenerFixtureWithTunnel(t, object, false, true)
-	backend := newHandoffListenerFixtureWithTunnel(t, object, false, true)
+	entry := newHandoffListenerFixtureWithTunnel(t, object, false, geneve)
+	backend := newHandoffListenerFixtureWithTunnel(t, object, false, geneve)
 	entryPeer := netip.MustParseAddr("192.0.2.9")
 	backendPeer := netip.MustParseAddr("192.0.2.10")
 	if err := entry.router.Do(func() error {
@@ -49,15 +85,16 @@ func TestPrivilegedGeneveRemoteService(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	ingressOverlay := attachServiceOverlay(t, entry, router)
-	backendOverlay := attachServiceOverlay(t, backend, backendRouter)
+	ingressOverlay := attachServiceOverlay(t, entry, router, geneve)
+	backendOverlay := attachServiceOverlay(t, backend, backendRouter, geneve)
 	registerServicePod(t, backend, backendOverlay)
 	backendIP := netip.MustParseAddr(backend.pod.ip.String())
 	putServiceIPCache(t, ingressOverlay, backendIP, backendPeer, 1234)
+	putServiceIPCache(t, backendOverlay, router, entryPeer, 6)
 	putServiceIPCache(t, backend.collection, router, entryPeer, 6) // remote-node
 	vip := netip.MustParseAddr("203.0.113.200")
 	putService(t, ingressOverlay, vip, 8443, backendIP.As4())
-	checkServicePeers(t, entry, backend, ingressOverlay, backendOverlay, router, vip)
+	exerciseService(t, cookies, entry, backend, ingressOverlay, backendOverlay, router, vip)
 }
 
 func putServiceIPCache(t *testing.T, collection *ebpf.Collection, inner, outer netip.Addr, identity uint32) {
@@ -154,7 +191,7 @@ func checkServicePeers(t *testing.T, entry, backend *handoffFixture,
 		if !from.IP.Equal(net.IP(router.AsSlice())) || from.Port < 10000 || from.Port > 19999 {
 			t.Fatalf("expected ingress router SNAT, got %s", from)
 		}
-		if owner := backend.owner(t, server); owner.Origin != 1 || owner.Peer != 0 {
+		if owner := backend.owner(t, server); owner.Origin != 3 || owner.Peer != wireIP(entry.under[i].ip) {
 			t.Fatalf("wrong backend socket owner: %+v", owner)
 		}
 		clients[i], servers[i] = client, server
@@ -335,7 +372,11 @@ func testServiceCollection(t *testing.T, overlay *ebpf.Collection) {
 	}
 }
 
-func attachServiceOverlay(t *testing.T, f *handoffFixture, router netip.Addr) *ebpf.Collection {
+func attachServiceOverlay(t *testing.T, f *handoffFixture, router netip.Addr, geneve bool) *ebpf.Collection {
+	protocol := uint8(1)
+	if geneve {
+		protocol = 2
+	}
 	t.Helper()
 	spec, err := ebpf.LoadCollectionSpec(tcpModeObject(t, "VTEP_RETURN_SERVICE_OVERLAY_OBJECT"))
 	if err != nil {
@@ -355,7 +396,7 @@ func attachServiceOverlay(t *testing.T, f *handoffFixture, router netip.Addr) *e
 		"__config_enable_bpf_host_routing": true,
 		"__config_enable_nodeport":         true,
 		"__config_enable_vtep":             true,
-		"__config_tunnel_protocol":         uint8(2),
+		"__config_tunnel_protocol":         protocol,
 		"__config_router_ipv4":             router.As4(),
 	} {
 		if err := spec.Variables[name].Set(value); err != nil {

@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 //go:build ignore
 
 #include <bpf/ctx/skb.h>
@@ -322,6 +323,12 @@ static __always_inline int handle_ipv4(struct __ctx_buff *ctx,
 
 #ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
 	if (vtep_service_enabled4()) {
+		if (CONFIG(tunnel_protocol) == TUNNEL_PROTOCOL_VXLAN && *identity == WORLD_ID) {
+			ctx_store_meta(ctx, CB_3, 0);
+			ret = vtep_vxlan_relay4(ctx, ip4);
+			if (IS_ERR(ret))
+				return ret;
+		}
 		ret = overlay_vtep_service_reply4(ctx, ip4, *identity);
 		if (ret != CTX_ACT_OK)
 			return ret;

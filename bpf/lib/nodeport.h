@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 
 #pragma once
 
@@ -2324,9 +2325,23 @@ nodeport_vtep_service4(struct __ctx_buff *ctx, const struct vtep_service_request
 		return ret;
 
 	edt_set_aggregate(ctx, 0);
-	ret = nodeport_add_tunnel_encap_opt(ctx, 0, tunnel_gen_src_port_v4(&tuple), info,
-					    WORLD_ID, &opt, sizeof(opt), TRACE_REASON_UNKNOWN,
-					    TRACE_PAYLOAD_LEN, &ifindex, bpf_htons(ETH_P_IP));
+	if (CONFIG(tunnel_protocol) == TUNNEL_PROTOCOL_VXLAN) {
+		/* The inner source MAC is replaced during local delivery.
+		 * Preserve the external peer and expected identity until then.
+		 */
+		__u8 mac[ETH_ALEN] = { VTEP_VXLAN_RELAY_TAG, (__u8)bpf_ntohl(opt.identity) };
+
+		memcpy(mac + 2, &opt.external_peer, sizeof(opt.external_peer));
+		if (eth_store_saddr(ctx, mac, 0) < 0)
+			return DROP_WRITE_ERROR;
+		ret = nodeport_add_tunnel_encap(ctx, 0, tunnel_gen_src_port_v4(&tuple), info,
+						WORLD_ID, TRACE_REASON_UNKNOWN, TRACE_PAYLOAD_LEN,
+						&ifindex, bpf_htons(ETH_P_IP));
+	} else {
+		ret = nodeport_add_tunnel_encap_opt(ctx, 0, tunnel_gen_src_port_v4(&tuple), info,
+						    WORLD_ID, &opt, sizeof(opt), TRACE_REASON_UNKNOWN,
+						    TRACE_PAYLOAD_LEN, &ifindex, bpf_htons(ETH_P_IP));
+	}
 	if (ret != CTX_ACT_REDIRECT)
 		return ret < 0 ? ret : DROP_NO_TUNNEL_ENDPOINT;
 	return ifindex ? ctx_redirect(ctx, ifindex, 0) : DROP_NO_TUNNEL_ENDPOINT;

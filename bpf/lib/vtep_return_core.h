@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 
 #pragma once
 
@@ -25,7 +26,7 @@ static __always_inline bool vtep_core_enabled4(void)
  */
 static __always_inline int
 vtep_core_admit4(struct __ctx_buff *ctx, bool from_tunnel, __u32 source_identity, __u16 proxy_port,
-		bool translated)
+		__be32 service_peer __maybe_unused, bool translated)
 {
 	struct bpf_tunnel_key tunnel = {};
 	struct iphdr ip;
@@ -57,10 +58,14 @@ vtep_core_admit4(struct __ctx_buff *ctx, bool from_tunnel, __u32 source_identity
 		if (!peer)
 			return DROP_NO_TUNNEL_ENDPOINT;
 #if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && defined(IS_BPF_LXC)
-		if (vtep_service_enabled4() &&
-		    (ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_LOCAL_DELIVERY ||
-		     ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_REMOTE_DELIVERY))
+		/* Only the verified binding or relay can supply this peer.
+		 * CB_3 alone is never authority for a Service handshake.
+		 */
+		if (service_peer) {
+			peer = service_peer;
+			origin = VTEP_SOCKET_SERVICE;
 			goto admit;
+		}
 #endif
 		if (map_lookup_elem(&cilium_vtep_peers4, &peer)) {
 			if (tunnel.tunnel_id != WORLD_ID)
@@ -86,9 +91,7 @@ vtep_core_admit4(struct __ctx_buff *ctx, bool from_tunnel, __u32 source_identity
 		}
 	}
 #if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && defined(IS_BPF_LXC)
-admit:
-	if (origin == VTEP_SOCKET_NATIVE)
-		peer = 0;
+admit: ;
 #endif
 
 	/* ipv4_policy has returned its normal verdict by this point. The caller
@@ -109,11 +112,12 @@ admit:
  * admission still depends on the normal policy and conntrack verdicts.
  */
 static __always_inline int
-vtep_core_reply_peer4(struct __ctx_buff *ctx, __be32 *peer)
+vtep_core_reply_peer4(struct __ctx_buff *ctx, __be32 *peer, bool *service)
 {
 	int action;
 
 	*peer = 0;
+	*service = false;
 	if (!vtep_core_enabled4())
 		return DROP_INVALID;
 #ifdef ENABLE_VTEP_RETURN_TIMEWAIT_AFFINITY
@@ -131,6 +135,10 @@ vtep_core_reply_peer4(struct __ctx_buff *ctx, __be32 *peer)
 	if (action == VTEP_SOCKET_DROP)
 		action = vtep_cookie_reply4(ctx, CONFIG(endpoint_netns_cookie), peer, true);
 #endif
+	/* Service ownership keeps the peer for reverse-NAT verification,
+	 * but must never trigger direct external encapsulation.
+	 */
+	*service = action == VTEP_SOCKET_PASS && *peer;
 	return action == VTEP_SOCKET_DROP ? DROP_INVALID : CTX_ACT_OK;
 }
 
@@ -166,9 +174,11 @@ vtep_core_reply4(struct __ctx_buff *ctx, struct trace_ctx *trace)
 	__be32 peer;
 	int ret;
 
-	ret = vtep_core_reply_peer4(ctx, &peer);
+	bool service;
+
+	ret = vtep_core_reply_peer4(ctx, &peer, &service);
 	if (IS_ERR(ret))
 		return ret;
 
-	return vtep_core_forward_reply4(ctx, trace, peer);
+	return vtep_core_forward_reply4(ctx, trace, service ? 0 : peer);
 }

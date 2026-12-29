@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package live
 
@@ -24,8 +25,8 @@ type cookiePeerKey struct {
 }
 
 type cookiePeerRecord struct {
-	Epoch, Expires uint64
-	Peer, State    uint32
+	Epoch, Expires           uint64
+	Peer, State, Origin, Pad uint32
 }
 
 type cookiePeerLedger struct {

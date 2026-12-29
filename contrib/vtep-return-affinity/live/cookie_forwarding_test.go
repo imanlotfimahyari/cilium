@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
-
+// This file was not reviewed by a human before submission.
 
 package live
 
@@ -26,6 +26,11 @@ type cookieForwardStats struct{ Issued, Bound, Rejected, Pressure uint64 }
 func cookieForwardingFixture(t *testing.T, mapped bool) (*handoffFixture, *ebpf.Collection) {
 	t.Helper()
 	f := newHandoffListenerFixture(t, tcpModeObject(t, "VTEP_RETURN_COOKIE_CORE_OBJECT"), mapped)
+	return f, forceServiceOrDirectCookies(t, f)
+}
+
+func forceServiceOrDirectCookies(t *testing.T, f *handoffFixture) *ebpf.Collection {
+	t.Helper()
 	spec, err := ebpf.LoadCollectionSpec(tcpModeObject(t, "VTEP_RETURN_COOKIE_RUNTIME_OBJECT"))
 	if err != nil {
 		t.Fatal(err)
@@ -79,7 +84,7 @@ func cookieForwardingFixture(t *testing.T, mapped bool) (*handoffFixture, *ebpf.
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return f, coll
+	return coll
 }
 
 func readCookieForwardStats(t *testing.T, coll *ebpf.Collection) cookieForwardStats {

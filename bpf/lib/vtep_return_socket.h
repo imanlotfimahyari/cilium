@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 
 #pragma once
 
@@ -30,6 +31,7 @@
 #define VTEP_SOCKET_RETIRED 2
 #define VTEP_SOCKET_NATIVE 1
 #define VTEP_SOCKET_TUNNEL 2
+#define VTEP_SOCKET_SERVICE 3
 #define VTEP_SOCKET_PASS 0
 #define VTEP_SOCKET_REDIRECT 1
 #define VTEP_SOCKET_DROP 2
@@ -144,7 +146,7 @@ vtep_socket_control4(__u64 netns, struct vtep_socket_control *out)
 static __always_inline bool vtep_socket_origin4(__u32 origin, __be32 peer)
 {
 	return (origin == VTEP_SOCKET_NATIVE && !peer) ||
-	       (origin == VTEP_SOCKET_TUNNEL && peer);
+	       ((origin == VTEP_SOCKET_TUNNEL || origin == VTEP_SOCKET_SERVICE) && peer);
 }
 
 static __always_inline __u64 vtep_socket_nonce4(__u64 netns)

@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 
 #pragma once
 
@@ -28,7 +29,8 @@ struct vtep_service_relay_opt {
 static __always_inline bool vtep_service_enabled4(void)
 {
 	return CONFIG(enable_vtep) && CONFIG(enable_bpf_host_routing) &&
-	       CONFIG(tunnel_protocol) == TUNNEL_PROTOCOL_GENEVE &&
+	       (CONFIG(tunnel_protocol) == TUNNEL_PROTOCOL_GENEVE ||
+		CONFIG(tunnel_protocol) == TUNNEL_PROTOCOL_VXLAN) &&
 	       !CONFIG(dsr_cfg).enable && NODEPORT_ENABLED;
 }
 
@@ -70,18 +72,57 @@ vtep_service_relay_opt4(__be32 external_peer, __u32 identity)
 	};
 }
 
+/* Locally administered unicast MAC, used only inside the node relay.
+ * It carries no authority: both nodes must have the same exact peer table.
+ */
+#define VTEP_VXLAN_RELAY_TAG 0x5e
+
+#ifdef IS_BPF_OVERLAY
+static __always_inline int
+vtep_vxlan_relay4(struct __ctx_buff *ctx, const struct iphdr *ip4)
+{
+	const struct remote_endpoint_info *info;
+	const struct vtep_socket_peer *external;
+	struct bpf_tunnel_key tunnel = {};
+	__u8 mac[ETH_ALEN];
+	__be32 peer, node;
+	__be16 port;
+
+	if (ip4->protocol != IPPROTO_TCP || ip4->saddr == CONFIG(router_ipv4).be32)
+		return CTX_ACT_OK;
+	info = lookup_ip4_remote_endpoint(ip4->saddr, 0);
+	if (!info || !identity_is_remote_node(info->sec_identity) || !info->flag_has_tunnel_ep)
+		return CTX_ACT_OK;
+	if (ctx_load_bytes(ctx, ETH_HLEN + ipv4_hdrlen(ip4), &port, sizeof(port)) < 0)
+		return DROP_INVALID;
+	if (!vtep_service_port4(port))
+		return CTX_ACT_OK;
+	if (ctx_get_tunnel_key(ctx, &tunnel, sizeof(tunnel), 0) < 0 ||
+	    tunnel.tunnel_id != WORLD_ID || info->flag_ipv6_tunnel_ep ||
+	    eth_load_saddr(ctx, mac, 0) < 0 || mac[0] != VTEP_VXLAN_RELAY_TAG)
+		return DROP_INVALID_IDENTITY;
+	node = bpf_htonl(tunnel.remote_ipv4);
+	if (!node || info->tunnel_endpoint.ip4.be32 != node ||
+	    map_lookup_elem(&cilium_vtep_peers4, &node))
+		return DROP_INVALID_IDENTITY;
+	memcpy(&peer, mac + 2, sizeof(peer));
+	external = map_lookup_elem(&cilium_vtep_peers4, &peer);
+	if (!peer || !external || mac[1] != vtep_service_peer_identity4(external) ||
+	    peer == VTEP_SERVICE_LOCAL_DELIVERY || peer == VTEP_SERVICE_REMOTE_DELIVERY ||
+	    peer == FROM_HOST_L7_LB)
+		return DROP_INVALID_IDENTITY;
+	ctx_store_meta(ctx, CB_3, peer);
+	return CTX_ACT_OK;
+}
+#endif
+
 static __always_inline bool
-vtep_service_relay4(struct __ctx_buff *ctx, __be32 router, __be32 peer, __u32 *identity)
+vtep_service_relay4(struct __ctx_buff *ctx, __be32 router, __be32 peer, __u32 *identity, __be32 *external_peer)
 {
 	const struct remote_endpoint_info *info;
 	struct vtep_service_relay_opt opt = {};
 	struct vtep_service_relay_opt expected = vtep_service_relay_opt4(0, 0);
 	const struct vtep_socket_peer *external;
-
-	if (ctx_get_tunnel_opt(ctx, &opt, sizeof(opt)) != sizeof(opt) ||
-	    opt.opt_class != expected.opt_class || opt.type != expected.type ||
-	    opt.length != expected.length || opt.magic != expected.magic)
-		return false;
 
 	info = lookup_ip4_remote_endpoint(router, 0);
 	if (!info || !identity_is_remote_node(info->sec_identity) ||
@@ -89,17 +130,36 @@ vtep_service_relay4(struct __ctx_buff *ctx, __be32 router, __be32 peer, __u32 *i
 	    info->tunnel_endpoint.ip4.be32 != peer)
 		return false;
 
+	if (CONFIG(tunnel_protocol) == TUNNEL_PROTOCOL_VXLAN) {
+		__be32 verified = ctx_load_meta(ctx, CB_3);
+
+		if (!verified || verified == VTEP_SERVICE_LOCAL_DELIVERY ||
+		    verified == VTEP_SERVICE_REMOTE_DELIVERY || verified == FROM_HOST_L7_LB)
+			return false;
+		external = map_lookup_elem(&cilium_vtep_peers4, &verified);
+		if (!external)
+			return false;
+		*identity = vtep_service_peer_identity4(external);
+		*external_peer = verified;
+		return true;
+	}
+	if (CONFIG(tunnel_protocol) != TUNNEL_PROTOCOL_GENEVE ||
+	    ctx_get_tunnel_opt(ctx, &opt, sizeof(opt)) != sizeof(opt) ||
+	    opt.opt_class != expected.opt_class || opt.type != expected.type ||
+	    opt.length != expected.length || opt.magic != expected.magic)
+		return false;
 	external = map_lookup_elem(&cilium_vtep_peers4, &opt.external_peer);
 	if (!external || bpf_ntohl(opt.identity) != vtep_service_peer_identity4(external))
 		return false;
 	*identity = bpf_ntohl(opt.identity);
+	*external_peer = opt.external_peer;
 	return true;
 }
 
 #ifdef IS_BPF_LXC
 static __always_inline int
 vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
-		      __u32 *identity, bool from_tunnel)
+		      __u32 *identity, bool from_tunnel, __be32 *external_peer)
 {
 	const struct remote_endpoint_info *info;
 	struct vtep_service_binding4 *binding;
@@ -134,7 +194,7 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 
 	if (!local) {
 		if (map_lookup_elem(&cilium_vtep_peers4, &peer) ||
-		    !vtep_service_relay4(ctx, ip4->saddr, peer, identity))
+		    !vtep_service_relay4(ctx, ip4->saddr, peer, identity, external_peer))
 			return DROP_INVALID_IDENTITY;
 		ctx_store_meta(ctx, CB_3, VTEP_SERVICE_REMOTE_DELIVERY);
 		return CTX_ACT_OK;
@@ -149,9 +209,11 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 	reply.router_port = tcp.source;
 	binding = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
 	if (!binding || binding->backend_node || binding->request.peer != peer ||
-	    vtep_service_state4(binding) == VTEP_SERVICE_COLLECTING)
+	    vtep_service_state4(binding) == VTEP_SERVICE_COLLECTING ||
+	    vtep_service_state4(binding) == VTEP_SERVICE_RETRY_REVERSE)
 		return DROP_NAT_NO_MAPPING;
 	*identity = vtep_service_peer_identity4(external);
+	*external_peer = peer;
 	return CTX_ACT_OK;
 }
 #endif /* IS_BPF_LXC */

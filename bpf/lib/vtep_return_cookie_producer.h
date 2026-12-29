@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 #pragma once
 
 #include "vtep_return_cookie.h"
@@ -51,7 +52,7 @@ static __always_inline int ck_synack_with_period(__u64 *ctx, __u64 period)
 		goto reject;
 	ticket = map_lookup_elem(&cilium_vtep_admit4, &association.ticket);
 	if (!ticket || ticket->generation != control.generation || ticket->request_cookie ||
-	    ticket->expires_ns <= ktime_get_ns() || ticket->origin != VTEP_SOCKET_TUNNEL ||
+	    ticket->expires_ns <= ktime_get_ns() || !vtep_socket_origin4(ticket->origin, ticket->peer) ||
 	    !ticket->peer || !map_lookup_elem(&cilium_vtep_peers4, &ticket->peer) ||
 	    ticket->flow.pod_addr != headers.ip.daddr || ticket->flow.client_addr != headers.ip.saddr ||
 	    ticket->flow.pod_port != headers.tcp.dest || ticket->flow.client_port != headers.tcp.source ||
@@ -65,7 +66,7 @@ static __always_inline int ck_synack_with_period(__u64 *ctx, __u64 period)
 	association.key.remote_port = tcp.dest;
 	association.key.client_isn = bpf_ntohl(headers.tcp.seq);
 	association.key.server_isn = bpf_ntohl(tcp.seq);
-	if (!cookie_peer_issue(&association.key, ticket->peer, jiffies64(), period))
+	if (!cookie_peer_issue(&association.key, ticket->peer, ticket->origin, jiffies64(), period))
 		goto reject;
 	if (map_update_elem(&ck_output_packet, &identity, &association, BPF_NOEXIST)) {
 		/* A stale pointer collision must invalidate, never authorize a reuse. */
@@ -150,14 +151,14 @@ int ck_child_created(__u64 *ctx)
 	if (map_delete_elem(&cilium_vtep_ck_ack4, &token))
 		goto reject;
 	actual = vtep_cookie_key4(netns, control.generation, &headers.ip, &headers.tcp, true);
-	if (proof.reserved || proof.expires_ns <= ktime_get_ns() ||
+	if (!vtep_socket_origin4(proof.origin, proof.peer) || proof.expires_ns <= ktime_get_ns() ||
 	    memcmp(&actual, &proof.key, sizeof(actual)) || !proof.peer ||
 	    !map_lookup_elem(&cilium_vtep_peers4, &proof.peer) ||
-	    !cookie_peer_consume(&actual, proof.peer, jiffies64()))
+	    !cookie_peer_consume(&actual, proof.peer, proof.origin, jiffies64()))
 		goto reject;
 	marker = sk_storage_get(&vtep_ck_child4, (void *)child, &proof, BPF_SK_STORAGE_GET_F_CREATE);
 	if (!marker || marker->key.netns != netns || marker->key.generation != control.generation ||
-	    marker->peer != proof.peer)
+	    marker->peer != proof.peer || marker->origin != proof.origin)
 		goto reject;
 	return 0;
 reject:
@@ -197,7 +198,7 @@ static __always_inline int vtep_cookie_stamp4(struct __sk_buff *ctx, __u64 netns
 		return -EPERM;
 	vtep_socket_encode4(packet.ticket.token, mac);
 	if (ctx_store_bytes(ctx, ETH_ALEN, mac, sizeof(mac), 0) < 0 ||
-	    vtep_cookie_reply4(ctx, netns, &peer, false) != VTEP_SOCKET_REDIRECT)
+	    vtep_cookie_reply4(ctx, netns, &peer, false) == VTEP_SOCKET_DROP)
 		return -EPERM;
 	return 1;
 }

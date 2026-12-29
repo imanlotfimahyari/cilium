@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 
 #pragma once
 
@@ -30,7 +31,7 @@ enum cookie_peer_state {
 struct cookie_peer_record {
 	__u64 epoch, expires;
 	__be32 peer;
-	__u32 state;
+	__u32 state, origin, pad;
 };
 
 #ifndef VTEP_COOKIE_LEDGER_CAPACITY
@@ -60,7 +61,7 @@ static __always_inline bool cookie_peer_key_valid(const struct cookie_peer_key *
  * the competing SYN-ACK is still denied and cannot gain new authority.
  */
 static __always_inline bool
-cookie_peer_issue(const struct cookie_peer_key *key, __be32 peer, __u64 now, __u64 period)
+cookie_peer_issue(const struct cookie_peer_key *key, __be32 peer, __u32 origin, __u64 now, __u64 period)
 {
 	struct cookie_peer_record initial = {}, *record;
 	__u32 state;
@@ -71,6 +72,7 @@ cookie_peer_issue(const struct cookie_peer_key *key, __be32 peer, __u64 now, __u
 	initial.epoch = now / period;
 	initial.expires = (initial.epoch + 2) * period;
 	initial.peer = peer;
+	initial.origin = origin;
 	initial.state = COOKIE_PEER_ISSUED;
 	map_update_elem(&cookie_peer_ledger, key, &initial, BPF_NOEXIST);
 	record = map_lookup_elem(&cookie_peer_ledger, key);
@@ -79,7 +81,7 @@ cookie_peer_issue(const struct cookie_peer_key *key, __be32 peer, __u64 now, __u
 	state = __sync_val_compare_and_swap(&record->state, 0, 0);
 	if (state != COOKIE_PEER_ISSUED)
 		return false;
-	if (record->peer != peer || record->epoch != initial.epoch) {
+	if (record->peer != peer || record->origin != origin || record->epoch != initial.epoch) {
 		__sync_val_compare_and_swap(&record->state, COOKIE_PEER_ISSUED,
 					  COOKIE_PEER_QUARANTINED);
 		return false;
@@ -92,14 +94,14 @@ cookie_peer_issue(const struct cookie_peer_key *key, __be32 peer, __u64 now, __u
  * Wrong-peer ACKs do not invalidate another peer's legitimate issued record.
  */
 static __always_inline bool
-cookie_peer_consume(const struct cookie_peer_key *key, __be32 peer, __u64 now)
+cookie_peer_consume(const struct cookie_peer_key *key, __be32 peer, __u32 origin, __u64 now)
 {
 	struct cookie_peer_record *record;
 
 	if (!cookie_peer_key_valid(key) || !peer)
 		return false;
 	record = map_lookup_elem(&cookie_peer_ledger, key);
-	return record && record->peer == peer && record->expires > now &&
+	return record && record->peer == peer && record->origin == origin && record->expires > now &&
 	       __sync_val_compare_and_swap(&record->state, COOKIE_PEER_ISSUED,
 					   COOKIE_PEER_CONSUMED) == COOKIE_PEER_ISSUED;
 }

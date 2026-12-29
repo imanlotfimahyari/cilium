@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 //go:build ignore
 
 #include <bpf/ctx/skb.h>
@@ -783,9 +784,10 @@ lxc_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, enum ct_statu
 	return DROP_INVALID;
 #else
 	__be32 peer;
+	bool service;
 
-	ret = vtep_core_reply_peer4(ctx, &peer);
-	if (IS_ERR(ret) || peer)
+	ret = vtep_core_reply_peer4(ctx, &peer, &service);
+	if (IS_ERR(ret) || !service || peer != binding->request.peer)
 		return DROP_INVALID;
 	return vtep_service_reverse4(ctx, &tuple, &reply, l4_off,
 				     bpf_ntohs(ip4->tot_len) - ipv4_hdrlen(ip4), binding, trace);
@@ -1861,6 +1863,7 @@ ipv4_policy(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 src_label,
 	struct ipv4_ct_tuple *tuple;
 	fraginfo_t fraginfo;
 	bool is_untracked_fragment;
+	__be32 service_peer __maybe_unused = 0;
 	struct ct_buffer4 *ct_buffer;
 	struct trace_ctx trace;
 	int ret, verdict, l4_off;
@@ -1892,7 +1895,7 @@ ipv4_policy(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 src_label,
 
 #ifdef ENABLE_VTEP_RETURN_SERVICE_AFFINITY
 	if (vtep_service_enabled4()) {
-		verdict = vtep_service_ingress4(ctx, ip4, &src_label, from_tunnel);
+		verdict = vtep_service_ingress4(ctx, ip4, &src_label, from_tunnel, &service_peer);
 		if (IS_ERR(verdict))
 			return verdict;
 		if (ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_LOCAL_DELIVERY ||
@@ -2000,7 +2003,7 @@ ipv4_policy(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 src_label,
 	/* Ingress verdict precedes admission; admission precedes publishing CT.
 	 * Local delivery has already completed its Ethernet source rewrite.
 	 */
-	verdict = vtep_core_admit4(ctx, from_tunnel, src_label, *proxy_port,
+	verdict = vtep_core_admit4(ctx, from_tunnel, src_label, *proxy_port, service_peer,
 				   ct_state->rev_nat_index || ct_state->nat_port ||
 				   ct_state->loopback || ct_state_new.loopback);
 	if (IS_ERR(verdict))
