@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 # Copyright Authors of Cilium
+# This file was not reviewed by a human before submission.
 
 """Run isolated privileged BPF tests in a network-disconnected QEMU/TCG guest.
 
@@ -80,6 +81,7 @@ def main():
     p.add_argument("--busybox", type=Path, required=True)
     p.add_argument("--runner", type=Path, required=True)
     p.add_argument("--agent-tests", type=Path)
+    p.add_argument("--netkit-l2", action="store_true", help="Use Netkit L2 instead of veth in the controller lifecycle test only")
     p.add_argument("--agent-test-run", default=".")
     p.add_argument("--recovery-disk", type=Path,
                    help="Explicit disposable raw ext4 image, shared only between isolated boots")
@@ -242,7 +244,7 @@ fi
 three=0
 if [ -x /agenttests ]; then
   echo VTEP_SUITE_BEGIN=agent
-  PRIVILEGED_TESTS=1 VTEP_RETURN_ISOLATED_VM=1 /agenttests -test.v -test.run __AGENT_TEST_RUN__
+  PRIVILEGED_TESTS=1 VTEP_RETURN_ISOLATED_VM=1 VTEP_RETURN_TEST_NETKIT_L2=__NETKIT_L2__ /agenttests -test.v -test.run __AGENT_TEST_RUN__
   three=$?
   echo VTEP_SUITE_EXIT=agent:$three
 fi
@@ -296,6 +298,7 @@ echo VTEP_VM_EXIT=$result
 poweroff -f
 """
     init = init.replace("__VM_MODULES__", " ".join(modules)).replace("__LIVE_TEST_RUN__", shlex.quote(args.live_test_run))
+    init = init.replace("__NETKIT_L2__", "1" if args.netkit_l2 else "0")
     init = init.replace("__AGENT_TEST_RUN__", shlex.quote(args.agent_test_run))
     init = init.replace("__PREVIOUS_AGENT_MODE__", shlex.quote(args.previous_agent_mode))
     init = init.replace("__MODULE_CONFIG__", (

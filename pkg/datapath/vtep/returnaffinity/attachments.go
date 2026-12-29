@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package returnaffinity
 
@@ -25,19 +26,38 @@ func inspectNamespace(r EndpointRegistration, fresh bool) (int, error) {
 	if err != nil {
 		return 0, err
 	}
-	veth, ok := host.(*netlink.Veth)
-	if !ok || host.Attrs().Index != r.HostIfindex {
-		return 0, fmt.Errorf("return affinity requires the registered host veth")
+	if host.Attrs().Index != r.HostIfindex {
+		return 0, fmt.Errorf("registered host interface changed")
 	}
-	peerIndex, err := netlink.VethPeerIndex(veth)
-	if err != nil {
-		return 0, err
+	var peerIndex int
+	if r.NetkitL2 {
+		nk, ok := host.(*netlink.Netkit)
+		if !ok || !nk.IsPrimary() || nk.Mode != netlink.NETKIT_MODE_L2 || nk.ParentIndex <= 0 || nk.NetNsID < 0 {
+			return 0, fmt.Errorf("expected a netkit L2 primary with cross-namespace peer metadata")
+		}
+		peerIndex = nk.ParentIndex
+	} else {
+		veth, ok := host.(*netlink.Veth)
+		if !ok {
+			return 0, fmt.Errorf("expected the registered host veth")
+		}
+		peerIndex, err = netlink.VethPeerIndex(veth)
+		if err != nil {
+			return 0, err
+		}
 	}
 	ns, err := netns.OpenPinned(r.NamespacePath)
 	if err != nil {
 		return 0, err
 	}
 	defer ns.Close()
+	// ifindexes alone can collide across unrelated network namespaces.
+	if r.NetkitL2 {
+		id, err := netlink.GetNetNsIdByFd(ns.FD())
+		if err != nil || id != host.Attrs().NetNsID {
+			return 0, fmt.Errorf("netkit peer namespace mismatch: %v", err)
+		}
+	}
 	err = ns.Do(func() error {
 		cookie, err := netns.GetNetNSCookie()
 		if err != nil {
@@ -50,7 +70,12 @@ func inspectNamespace(r EndpointRegistration, fresh bool) (int, error) {
 		if err != nil {
 			return err
 		}
-		if peer.Type() != "veth" || peer.Attrs().Index != peerIndex {
+		if r.NetkitL2 {
+			nk, ok := peer.(*netlink.Netkit)
+			if !ok || nk.IsPrimary() || nk.Mode != netlink.NETKIT_MODE_L2 || nk.Index != peerIndex || nk.ParentIndex != r.HostIfindex {
+				return fmt.Errorf("CNI interface is not the registered netkit L2 peer")
+			}
+		} else if peer.Type() != "veth" || peer.Attrs().Index != peerIndex {
 			return fmt.Errorf("CNI interface is not the registered veth peer")
 		}
 		if fresh {
@@ -164,7 +189,7 @@ func (c *Controller) checkQueue(m membership) error {
 		return err
 	}
 	if index != m.QueueIfindex {
-		return fmt.Errorf("CNI veth peer was replaced")
+		return fmt.Errorf("CNI peer was replaced")
 	}
 	for _, hook := range []struct {
 		path, program string
@@ -371,6 +396,13 @@ func (c *Controller) checkRetiredGuard(m membership) error {
 	if err != nil {
 		return err
 	}
+	if m.NetkitL2 {
+		nk := info.Netkit()
+		if nk == nil || int(nk.Ifindex) != m.HostIfindex || ebpf.AttachType(nk.AttachType) != ebpf.AttachNetkitPeer {
+			return fmt.Errorf("retired netkit peer guard identity changed")
+		}
+		return nil
+	}
 	if tcx := info.TCX(); tcx == nil || int(tcx.Ifindex) != m.HostIfindex || ebpf.AttachType(tcx.AttachType) != ebpf.AttachTCXIngress {
 		return fmt.Errorf("retired endpoint guard identity changed")
 	}
@@ -438,8 +470,18 @@ func (c *Controller) installRetiredGuard(m membership) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0700); err != nil {
 		return err
 	}
-	l, err := link.AttachTCX(link.TCXOptions{Interface: m.HostIfindex, Program: c.retired,
-		Attach: ebpf.AttachTCXIngress, Anchor: link.Head()})
+	var l link.Link
+	if m.NetkitL2 {
+		// Host veth ingress corresponds to peer transmit on netkit.
+		nk, ok := iface.(*netlink.Netkit)
+		if !ok || !nk.IsPrimary() || nk.Mode != netlink.NETKIT_MODE_L2 {
+			return fmt.Errorf("netkit primary changed before retirement")
+		}
+		l, err = link.AttachNetkit(link.NetkitOptions{Interface: m.HostIfindex, Program: c.retired, Attach: ebpf.AttachNetkitPeer, Anchor: link.Head()})
+	} else {
+		l, err = link.AttachTCX(link.TCXOptions{Interface: m.HostIfindex, Program: c.retired,
+			Attach: ebpf.AttachTCXIngress, Anchor: link.Head()})
+	}
 	if err != nil {
 		return err
 	}

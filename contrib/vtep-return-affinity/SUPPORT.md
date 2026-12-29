@@ -145,12 +145,24 @@ close paths can retain bindings until the operator drains the traffic and
 resets the runtime. Pressure fails closed when the maps fill. Bindings
 survive a compatible agent restart. Collection pauses during agent outages.
 
+## Netkit L2 validation path
+
+Veth remains the reference. For a separate, disposable lab use
+`bpf.datapathMode=netkit-l2`, `bpf.tproxy=false`, `bpf.masquerade=true` and `bpf.enableTCX=true`.
+Drain before changing device types. The controller checks both ifindexes, link roles,
+L2 mode, namespace ID and cookie. Missing peer metadata fails admission.
+The pod TCX hooks remain in place; retirement uses the Netkit peer transmit hook.
+Run the controller VM fixture with `--netkit-l2 --agent-test-run '^TestPrivilegedSocketControllerLifecycle$'`
+and the normal agent test binary and runtime object. This switches the lifecycle
+fixture only. Live packet delivery, saved SYN metadata, policy, and restart on
+Netkit are unverified. Do not treat this as a supported deployment.
+
 ## Unsupported paths and fundamental limits
 
 | Area | Limit |
 | --- | --- |
 | Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, original client IP at remote backends, general NAT, remote or direct-pod UDP affinity, UDP NodePort/ClusterIP, SCTP and DSR |
-| Network integrations | netkit, endpoint routes, IPv6, IPsec/WireGuard, proxies/ztunnel, ClusterMesh Service relays and peer failover |
+| Network integrations | Netkit L3, endpoint routes, IPv6, IPsec/WireGuard, proxies/ztunnel, ClusterMesh Service relays and peer failover |
 | TCP paths | Native/ordinary-cluster SYN-cookie handshakes, SYN payload/TFO and general socketless data/reset replies |
 | Packet forms/buffering | IP options/fragments and arbitrary neighbor buffering/cloning/offload combinations outside the reviewed proof path |
 | Tuple isolation | Direct delivery of simultaneous identical TCP tuples to one network namespace still requires separate tenant edges or other tuple separation. The Service SNAT path gives identical external tuples distinct backend source ports |

@@ -45,6 +45,7 @@ type Peer struct {
 // EndpointRegistration is captured by the synchronous CNI build. Cookies and
 // kernel ifindices are rechecked in the namespace, not trusted as path names.
 type EndpointRegistration struct {
+	NetkitL2           bool `json:",omitempty"`
 	Cookie             uint64
 	HostInterface      string
 	HostIfindex        int

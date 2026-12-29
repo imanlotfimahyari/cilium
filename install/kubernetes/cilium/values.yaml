@@ -2852,7 +2852,7 @@ vtep:
     # -- Permit externally routable IPv4 TCP ClusterIPs. Requires bpf.lbExternalClusterIP.
     clusterIP: false
     # -- Experimental IPv4/TCP VXLAN connection-specific return affinity for newly
-    # created veth pods. Requires the patched agent, compatible kernel tracing,
+    # created pods (veth; netkit-l2 for validation only). Requires patched agent, compatible kernel tracing,
     # TCX, BPF host routing and kube-proxy replacement. Drain selected pods before
     # disabling, changing peers or rolling back. Not validated in a real cluster.
     enabled: false

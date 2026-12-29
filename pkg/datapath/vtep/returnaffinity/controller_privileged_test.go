@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package returnaffinity
 
@@ -75,8 +76,15 @@ func TestPrivilegedPreQueueOnlyStampsSYNACKs(t *testing.T) {
 func newControllerNamespace(t *testing.T, name string) controllerNamespace {
 	t.Helper()
 	ns := testns.NewNetNS(t)
-	veth := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: name}, PeerName: name + "-p"}
-	if err := netlink.LinkAdd(veth); err != nil {
+	useNetkit := os.Getenv("VTEP_RETURN_TEST_NETKIT_L2") == "1"
+	attrs := netlink.LinkAttrs{Name: name}
+	var pair netlink.Link = &netlink.Veth{LinkAttrs: attrs, PeerName: name + "-p"}
+	if useNetkit {
+		nk := &netlink.Netkit{LinkAttrs: attrs, Mode: netlink.NETKIT_MODE_L2, Policy: netlink.NETKIT_POLICY_FORWARD, PeerPolicy: netlink.NETKIT_POLICY_BLACKHOLE}
+		nk.SetPeerAttrs(&netlink.LinkAttrs{Name: name + "-p"})
+		pair = nk
+	}
+	if err := netlink.LinkAdd(pair); err != nil {
 		t.Fatal(err)
 	}
 	host, err := netlink.LinkByName(name)
@@ -114,7 +122,7 @@ func newControllerNamespace(t *testing.T, name string) controllerNamespace {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return controllerNamespace{r: EndpointRegistration{Cookie: cookie, HostInterface: name,
+	return controllerNamespace{r: EndpointRegistration{NetkitL2: useNetkit, Cookie: cookie, HostInterface: name,
 		HostIfindex: host.Attrs().Index, NamespacePath: path, ContainerInterface: name + "-p"}, ns: ns, host: host}
 }
 
@@ -163,6 +171,11 @@ func TestPrivilegedSocketControllerLifecycle(t *testing.T) {
 		}
 	})
 	n := newControllerNamespace(t, "vtep-ctrl")
+	wrong := n.r
+	wrong.NetkitL2 = !wrong.NetkitL2
+	if _, err := inspectNamespace(wrong, true); err == nil {
+		t.Fatal("registered wrong link kind")
+	}
 	if err := c.Prepare(n.r); err != nil {
 		t.Fatal(err)
 	}
