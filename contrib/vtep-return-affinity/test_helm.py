@@ -74,11 +74,12 @@ class HelmAffinityTests(unittest.TestCase):
     def test_service_controls(self):
         values = self.enabled()
         opts = values["vtep"]["experimentalReturnAffinity"]
-        opts.update(tcpFastOpen=True, preserveClientIP=True, udp=True, serviceMapMax=16384, nodePort=True, clusterIP=True, drainingPeers=["192.0.2.1"])
+        opts.update(udpExpiry=True, tcpFastOpen=True, preserveClientIP=True, udp=True, serviceMapMax=16384, nodePort=True, clusterIP=True, drainingPeers=["192.0.2.1"])
         self.assertIn("requires bpf.lbExternalClusterIP", self.render(values, check=False).stderr)
         values.setdefault("bpf", {})["lbExternalClusterIP"] = True
         config = yaml.safe_load(self.render(values).stdout)["data"]
         self.assertEqual(config["vtep-service-udp"], "true")
+        self.assertEqual(config["vtep-service-udp-expiry"], "true")
         self.assertEqual(config["vtep-service-preserve-client-ip"], "true")
         self.assertEqual(config["vtep-tcp-fast-open"], "true")
         self.assertEqual(config["vtep-service-map-max"], "16384")
@@ -95,6 +96,7 @@ class HelmAffinityTests(unittest.TestCase):
         config = yaml.safe_load(self.render(values).stdout)["data"]
         self.assertEqual(config["vtep-service-peer-identities"], peers)
         self.assertEqual(config["vtep-service-udp"], "false")
+        self.assertEqual(config["vtep-service-udp-expiry"], "false")
         self.assertEqual(config["vtep-service-preserve-client-ip"], "false")
         self.assertEqual(config["vtep-tcp-fast-open"], "false")
         self.assertNotIn("fixed-identity-mapping", config)
@@ -112,6 +114,13 @@ class HelmAffinityTests(unittest.TestCase):
             result = self.render(values | changes, check=False)
             self.assertNotEqual(result.returncode, 0)
             self.assertIn("requires DSR to be disabled", result.stderr)
+
+    def test_udp_expiry_requires_udp(self):
+        values = self.enabled()
+        values["vtep"]["experimentalReturnAffinity"]["udpExpiry"] = True
+        result = self.render(values, check=False)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("udpExpiry requires udp=true", result.stderr)
 
     def test_netkit_l2_and_encryption_boundaries(self):
         values = self.enabled()

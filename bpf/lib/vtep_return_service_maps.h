@@ -35,6 +35,8 @@ struct vtep_service_binding4 {
 	__u64 client_fin;
 	__u64 backend_fin;
 	__u64 socket_cookie;
+	__u32 syn_bytes;
+	__u32 pad;
 };
 
 struct vtep_service_snat4 {

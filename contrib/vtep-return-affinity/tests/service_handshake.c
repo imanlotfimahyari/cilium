@@ -19,7 +19,7 @@
 #define __noinline __attribute__((noinline))
 #define bpf_ntohl(x) (x)
 static uint64_t now;
-#define ktime_get_ns() now
+static inline uint64_t ktime_get_ns(void) { return now; }
 struct tcphdr {
 	uint32_t seq, ack_seq;
 	uint8_t syn, ack, fin, rst, doff, pad[7];
@@ -91,5 +91,42 @@ int main(void)
 	now += 100;
 	assert(vtep_service_track4(&remote, &server, 22, true));
 	assert(remote.lifecycle == now + VTEP_SERVICE_QUIET_NS);
+	struct vtep_service_binding4 fast = {.client_isn = 8, .syn_bytes = 4,
+					     .lifecycle = VTEP_SERVICE_OPENING | 100};
+	struct tcphdr early = {.syn = 1, .doff = 5, .seq = 8};
+	struct tcphdr response = {.syn = 1, .ack = 1, .doff = 5, .ack_seq = 12};
+
+	assert(!vtep_service_track4(&fast, &early, 23, false));
+	assert(vtep_service_track4(&fast, &early, 24, false));
+	assert(vtep_service_child4(&fast, 42, false));
+	assert(!vtep_service_track4(&fast, &response, 20, true));
+	struct vtep_service_binding4 aborted = fast;
+
+	assert(vtep_service_child4(&aborted, 42, true));
+	assert(aborted.lifecycle == now + VTEP_SERVICE_QUIET_NS);
+	response.ack_seq = 13;
+	assert(vtep_service_track4(&fast, &response, 20, true));
+	assert(!fast.lifecycle);
+	assert(vtep_service_child4(&fast, 42, true));
+	fast.lifecycle = VTEP_SERVICE_OPENING | 100;
+	fast.socket_cookie = 0;
+	response.ack_seq = 9;
+	assert(vtep_service_track4(&fast, &response, 20, true));
+	assert(fast.lifecycle & VTEP_SERVICE_SYNACK);
+	ack.seq = 9;
+	assert(vtep_service_track4(&fast, &ack, 20, false));
+	assert(!fast.lifecycle);
+
+	struct vtep_service_binding4 udp = {};
+
+	assert(vtep_udp_touch4(&udp) && !udp.lifecycle);
+	udp.lifecycle = now + VTEP_UDP_IDLE_NS + VTEP_SERVICE_QUIET_NS;
+	now++;
+	assert(vtep_udp_touch4(&udp));
+	assert(udp.lifecycle == now + VTEP_UDP_IDLE_NS + VTEP_SERVICE_QUIET_NS);
+	now += VTEP_UDP_IDLE_NS;
+	assert(!vtep_udp_touch4(&udp));
+	udp.lifecycle = VTEP_SERVICE_COLLECTING;
+	assert(!vtep_udp_touch4(&udp));
 	return 0;
 }

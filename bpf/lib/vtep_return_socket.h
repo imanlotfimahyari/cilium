@@ -217,7 +217,7 @@ vtep_socket_admit4(struct __sk_buff *ctx, __u64 netns, __u32 origin,
 	if (bpf_ntohs(ip.tot_len) > sizeof(ip) + (__u32)tcp.doff * 4) {
 		const struct vtep_socket_peer *gateway;
 
-		if (origin != VTEP_SOCKET_TUNNEL)
+		if (origin != VTEP_SOCKET_TUNNEL && origin != VTEP_SOCKET_SERVICE)
 			return -EINVAL;
 		gateway = map_lookup_elem(&cilium_vtep_peers4, &peer);
 		if (!gateway || !(gateway->service_identity & VTEP_PEER_TFO) ||
@@ -419,7 +419,8 @@ static __always_inline int vtep_socket_sockops4(struct bpf_sock_ops *ctx)
 		const struct vtep_socket_peer *gateway;
 
 		if (ctx->state != BPF_TCP_SYN_RECV || (ctx->skb_tcp_flags & 0x17) != 0x02 ||
-		    request.ticket.origin != VTEP_SOCKET_TUNNEL)
+		    (request.ticket.origin != VTEP_SOCKET_TUNNEL &&
+		     request.ticket.origin != VTEP_SOCKET_SERVICE))
 			return -EPERM;
 		gateway = map_lookup_elem(&cilium_vtep_peers4, &request.ticket.peer);
 		if (!gateway || !(gateway->service_identity & VTEP_PEER_TFO))

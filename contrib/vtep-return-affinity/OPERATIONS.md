@@ -52,7 +52,7 @@ The diagnostic does not itself add packet-path counters or change schemas.
 
 ## Map review
 
-Schema 9 has 18 BPF maps plus one schema marker. All bounded transient ownership/proof maps are
+Schema 10 has 18 BPF maps plus one schema marker. All bounded transient ownership/proof maps are
 non-evicting hashes. Full capacity rejects new work; it must not retarget or
 evict surviving authority. These entry limits are not total kernel memory bounds.
 
@@ -64,7 +64,7 @@ evict surviving authority. These entry limits are not total kernel memory bounds
 | cilium_vtep_req4 | 4,096 | Kernel request binding; full prevents new handshake ownership |
 | cilium_vtep_sock4 | Per-socket storage | Established immutable ownership; kernel socket lifetime controls reclamation; allocation can fail |
 | cilium_vtep_peers4 | 64 | Exact peer configuration; capacity is not a tested scalability claim |
-| cilium_vtep_svc_fwd4 | 4,096 default | Exact peer, protocol and frontend request to translated port; UDP retained until drain; new admissions fail on pressure |
+| cilium_vtep_svc_fwd4 | 4,096 default | Exact peer, protocol and frontend request to translated port; UDP retained until drain unless bounded expiry is enabled; new admissions fail on pressure |
 | cilium_vtep_svc_rev4 | Same as forward | Retains reverse reservations; pending and confirmed close deadlines, no established idle eviction |
 | cilium_vtep_svc_ids | 64 | Reject tenant identities supplied as tunnel identities |
 | vtep_tw_owners | 4,096 | Exact TIME-WAIT incarnation; failed transfer leaves replies without authority |

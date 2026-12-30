@@ -45,16 +45,23 @@ func serviceCases(t *testing.T, geneve, remote bool) {
 				localService(t, geneve, cookies, serviceFrontend{"Preserve", 1<<5 | 1<<6, 1 << 12})
 			})
 		}
+		for _, udp := range []serviceFrontend{{"NodePort", 1<<1 | 1<<6, 1<<9 | 1<<11 | 1<<15}, {"ClusterIP", 1 << 6, 1<<10 | 1<<11 | 1<<15}} {
+			t.Run("UDP-"+udp.name, func(t *testing.T) { localService(t, geneve, false, udp) })
+		}
 		t.Run("UDP-local", func(t *testing.T) {
 			localService(t, geneve, false, serviceFrontend{"UDP", 1<<5 | 1<<6, 1 << 11})
 		})
 	}
 	for _, frontend := range []serviceFrontend{
+		{"FastOpen", 1<<5 | 1<<6, 1 << 14},
 		{"LoadBalancer", 1<<5 | 1<<6, 0},
 		{"NodePort", 1<<1 | 1<<6, 1 << 9},
 		{"ClusterIP", 1 << 6, 1 << 10},
 	} {
 		for _, cookies := range []bool{false, true} {
+			if cookies && frontend.name == "FastOpen" {
+				continue
+			}
 			name := "ordinary"
 			if cookies {
 				name = "forced-cookies"
@@ -93,7 +100,7 @@ func localService(t *testing.T, geneve, cookies bool, frontend serviceFrontend) 
 	overlay := attachServiceOverlay(t, f, router, geneve)
 	vip := netip.MustParseAddr("203.0.113.200")
 	proto := u8proto.TCP
-	if frontend.name == "UDP" {
+	if frontend.permission&(1<<11) != 0 {
 		proto = u8proto.UDP
 	}
 	putService(t, proto, frontend.flags, overlay, vip, 8443, [4]byte(f.pod.ip.To4()))
@@ -194,8 +201,12 @@ func checkServicePeers(t *testing.T, frontend serviceFrontend, entry, backend *h
 			t.Fatal(err)
 		}
 	}
-	if frontend.name == "UDP" {
+	if frontend.permission&(1<<11) != 0 {
 		checkLocalUDP(t, entry, entryOverlay, router, vip)
+		return
+	}
+	if frontend.name == "FastOpen" {
+		checkFastOpen(t, entry, backend, vip.String()+":8443", 3)
 		return
 	}
 	var ports [2]int
@@ -361,6 +372,7 @@ type serviceBinding struct {
 	Request                                        [24]byte
 	BackendNode, ClientISN                         [4]byte
 	Lifecycle, ClientFIN, BackendFIN, SocketCookie uint64
+	SynBytes, Pad                                  uint32
 }
 
 func testServiceCollection(t *testing.T, overlay *ebpf.Collection) {

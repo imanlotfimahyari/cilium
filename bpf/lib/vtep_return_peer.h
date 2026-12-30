@@ -14,6 +14,7 @@
 #define VTEP_PEER_PRESERVE 0x1000
 /* 0x2000 records a manual drain in the controller. */
 #define VTEP_PEER_TFO 0x4000
+#define VTEP_PEER_UDP_EXPIRY 0x8000
 
 struct vtep_socket_peer {
 	__u8 mac[6];

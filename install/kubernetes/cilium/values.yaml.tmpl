@@ -2873,15 +2873,17 @@ vtep:
     serviceMapMax: 4096
     # -- Exact configured gateway IPv4 addresses to stop admitting on agent restart.
     drainingPeers: []
-    # -- Local IPv4 UDP LoadBalancer only. Every distinct tuple reserves capacity until drain.
+    # -- Allow local IPv4 UDP Services; NodePort and ClusterIP also require their own switches.
     udp: false
+    # -- Assume bounded UDP response lifetime: 5 min idle + 2 min quarantine before reuse.
+    udpExpiry: false
     # -- Keep the original IPv4 client address for local TCP backends only.
     preserveClientIP: false
-    # -- Experimental cookie-bearing Fast Open for direct IPv4 pod TCP only.
+    # -- Experimental cookie-bearing Fast Open for direct IPv4 pod and Service TCP.
     tcpFastOpen: false
-    # -- Permit routable IPv4 TCP NodePort frontends with Cluster traffic policy.
+    # -- Permit routable IPv4 NodePort frontends with Cluster traffic policy.
     nodePort: false
-    # -- Permit externally routable IPv4 TCP ClusterIPs. Requires bpf.lbExternalClusterIP.
+    # -- Permit externally routable IPv4 ClusterIPs. Requires bpf.lbExternalClusterIP.
     clusterIP: false
     # -- Experimental IPv4/TCP VXLAN connection-specific return affinity for newly
     # created pods (veth; netkit-l2 for validation only). Requires patched agent, compatible kernel tracing,

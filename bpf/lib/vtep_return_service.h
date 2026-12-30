@@ -9,6 +9,7 @@
 #include "vtep_return_peer.h"
 #include "vtep_return_stats.h"
 #include "vtep_return_service_state.h"
+#include "vtep_return_tfo.h"
 
 #define VTEP_SERVICE_EEXIST 17 /* Linux BPF_NOEXIST collision */
 #define VTEP_SERVICE_PORT_MIN 10000
@@ -257,7 +258,7 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 	};
 
 	found = map_lookup_elem(&cilium_vtep_svc_fwd4, request);
-	/* UDP has no close evidence. Its reservation stays immutable until
+	/* UDP has no close evidence. Unless bounded expiry is enabled, retain until
 	 * coordinated drain. Reverse ports are exclusive across protocols.
 	 */
 	if (!found && (request->protocol == IPPROTO_UDP ||
@@ -266,6 +267,7 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 			.request = *request,
 			.backend_node = backend_node,
 			.client_isn = tcp->seq,
+			.syn_bytes = request->protocol == IPPROTO_TCP ? (__u32)(tcp_len - tcp->doff * 4) : 0,
 			.lifecycle = request->protocol == IPPROTO_UDP ? 0 :
 				     VTEP_SERVICE_OPENING | vtep_service_deadline4(),
 		};
@@ -279,6 +281,10 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 			vtep_event(drain_rejected);
 			return 0;
 		}
+
+		if (request->protocol == IPPROTO_UDP &&
+		    (admission->service_identity & VTEP_PEER_UDP_EXPIRY))
+			binding.lifecycle = vtep_service_deadline4() + VTEP_UDP_IDLE_NS;
 
 		/* Reserve the reply tuple before publishing the forward mapping.
 		 * If another CPU wins the forward insertion, remove only our own
@@ -331,6 +337,8 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 	    reverse->request.vip_port != request->vip_port ||
 	    reverse->request.protocol != request->protocol || reverse->request.preserve != request->preserve)
 		return 0;
+	if (request->protocol == IPPROTO_UDP && !vtep_udp_touch4(reverse))
+		return 0;
 	if (request->protocol == IPPROTO_TCP && !vtep_service_track4(reverse, tcp, tcp_len, false))
 		return 0;
 	return reply.router_port;
@@ -355,9 +363,16 @@ vtep_service_snat_request4(struct __ctx_buff *ctx, const struct vtep_service_req
 		    bpf_ntohs(udp.len) != tcp_len)
 			return DROP_INVALID;
 	} else if (ctx_load_bytes(ctx, l4_off, &tcp, sizeof(tcp)) < 0 ||
-		   tcp.doff * 4 < sizeof(tcp) || tcp.doff * 4 > tcp_len ||
-		   (tcp.syn && tcp.doff * 4 != tcp_len)) {
+		   tcp.doff * 4 < sizeof(tcp) || tcp.doff * 4 > tcp_len) {
 		return DROP_INVALID;
+	} else if (tcp.syn && tcp.doff * 4 != tcp_len) {
+		const struct vtep_socket_peer *gateway;
+
+		gateway = map_lookup_elem(&cilium_vtep_peers4, &request->peer);
+		if (!gateway || !(gateway->service_identity & VTEP_PEER_TFO) ||
+		    !vtep_tfo_cookie4(ctx, (__u32)l4_off + sizeof(tcp),
+				      (__u32)tcp.doff * 4 - sizeof(tcp)))
+			return DROP_INVALID;
 	}
 	port = vtep_service_reserve4(request, router, backend_node, &tcp, tcp_len);
 	if (!port)
@@ -414,7 +429,7 @@ vtep_service_reverse4(struct __ctx_buff *ctx, struct ipv4_ct_tuple *tuple,
 
 		if (binding->backend_node || !(destination->service_identity & VTEP_PEER_UDP) ||
 		    tcp_len < (int)sizeof(udp) || ctx_load_bytes(ctx, l4_off, &udp, sizeof(udp)) < 0 ||
-		    bpf_ntohs(udp.len) != tcp_len)
+		    bpf_ntohs(udp.len) != tcp_len || !vtep_udp_touch4(binding))
 			return DROP_INVALID;
 	} else if (ctx_load_bytes(ctx, l4_off, &tcp, sizeof(tcp)) < 0 ||
 		   !vtep_service_track4(binding, &tcp, tcp_len, true)) {

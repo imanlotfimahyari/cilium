@@ -45,7 +45,7 @@ type socketSchema struct {
 	Magic      uint64
 }
 
-var currentSocketSchema = socketSchema{Version: 9, ServiceMax: 4096, Magic: 0x56544550534f434b}
+var currentSocketSchema = socketSchema{Version: 10, ServiceMax: 4096, Magic: 0x56544550534f434b}
 
 // SocketBundle owns descriptors, not socket lifetimes. Closing it preserves all
 // pins and actual kernel map identities. The caller must serialize controllers
@@ -71,7 +71,7 @@ func sizedSocketMapSpecs(capacity, serviceMax uint32) []*ebpf.MapSpec {
 		{Name: SocketOwnerMap, Type: ebpf.SkStorage, KeySize: 4, ValueSize: 32, Flags: unix.BPF_F_NO_PREALLOC},
 		{Name: SocketPeerMap, Type: ebpf.Hash, KeySize: 4, ValueSize: 8, MaxEntries: 64},
 		{Name: ServiceForwardMap, Type: ebpf.Hash, KeySize: 24, ValueSize: 8, MaxEntries: serviceMax},
-		{Name: ServiceReverseMap, Type: ebpf.Hash, KeySize: 12, ValueSize: 64, MaxEntries: serviceMax},
+		{Name: ServiceReverseMap, Type: ebpf.Hash, KeySize: 12, ValueSize: 72, MaxEntries: serviceMax},
 		{Name: ServiceIdentityMap, Type: ebpf.Hash, KeySize: 4, ValueSize: 1, MaxEntries: 64},
 		{Name: TimewaitOwnerMap, Type: ebpf.Hash, KeySize: 8, ValueSize: 48, MaxEntries: capacity},
 		{Name: TimewaitScopeMap, Type: ebpf.PerCPUArray, KeySize: 4, ValueSize: 72, MaxEntries: 1},

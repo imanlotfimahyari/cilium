@@ -119,7 +119,7 @@ func gatewayCommands(c *Controller) hive.ScriptCmdsOut {
 				}
 				defer rev.Close()
 				var key [12]byte
-				var value [64]byte
+				var value [72]byte
 				var local, remote, quiet, unconfirmed, udp int
 				it := rev.Iterate()
 				for it.Next(&key, &value) {

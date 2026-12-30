@@ -2399,8 +2399,7 @@ static __always_inline int nodeport_svc_lb4(struct __ctx_buff *ctx,
 			    (!nodeport && !clusterip && !lb4_svc_is_loadbalancer(svc)))
 				return DROP_NO_SERVICE;
 			if (tuple->nexthdr == IPPROTO_UDP) {
-				if (!(gateway->service_identity & VTEP_PEER_UDP) ||
-				    !lb4_svc_is_loadbalancer(svc) || nodeport || clusterip)
+				if (!(gateway->service_identity & VTEP_PEER_UDP))
 					return DROP_NO_SERVICE;
 			} else if (tuple->nexthdr != IPPROTO_TCP) {
 				return DROP_NO_SERVICE;

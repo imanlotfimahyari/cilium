@@ -54,6 +54,9 @@ type vtepManagerParams struct {
 }
 
 func newVTEPManager(params vtepManagerParams) error {
+	if params.Config.VTEPServiceUDPExpiry && !params.Config.VTEPServiceUDP {
+		return fmt.Errorf("vtep-service-udp-expiry requires vtep-service-udp")
+	}
 	if (len(params.Config.VTEPServicePeerIdentities) != 0 || params.Config.VTEPTCPFastOpen || params.Config.VTEPServicePreserveClientIP || params.Config.VTEPServiceUDP || params.Config.VTEPServiceNodePort || params.Config.VTEPServiceClusterIP || len(params.Config.VTEPDrainingPeers) > 0) &&
 		(!option.Config.EnableVTEP || params.Affinity == nil || !params.Affinity.Enabled() ||
 			(params.Tunnel.EncapProtocol() != tunnel.Geneve && params.Tunnel.EncapProtocol() != tunnel.VXLAN)) {
@@ -70,6 +73,9 @@ func newVTEPManager(params vtepManagerParams) error {
 	if params.Affinity != nil {
 		peers := make([]returnaffinity.Peer, len(validatedConfig.vtepEndpoints))
 		for i, p := range validatedConfig.vtepEndpoints {
+			if params.Config.VTEPServiceUDPExpiry {
+				peers[i].ServiceFlags |= returnaffinity.PeerUDPExpiry
+			}
 			if params.Config.VTEPTCPFastOpen {
 				peers[i].ServiceFlags |= returnaffinity.PeerTFO
 			}
@@ -211,6 +217,7 @@ type config struct {
 	VTEPCIDR                    []string
 	VTEPMAC                     []string
 	VTEPServicePeerIdentities   []string
+	VTEPServiceUDPExpiry        bool
 	VTEPTCPFastOpen             bool
 	VTEPServicePreserveClientIP bool
 	VTEPServiceUDP              bool
@@ -227,11 +234,12 @@ func (r config) Flags(flags *pflag.FlagSet) {
 	flags.StringSlice("vtep-mac", r.VTEPMAC, "List of VTEP MAC addresses for forwarding traffic outside the cluster")
 	flags.Uint32("vtep-service-map-max", r.VTEPServiceMapMax, "VTEP Service binding capacity per ingress node")
 	flags.StringSlice("vtep-draining-peers", r.VTEPDrainingPeers, "Exact VTEPs refusing new connections")
-	flags.Bool("vtep-tcp-fast-open", false, "Allow cookie-bearing TCP Fast Open SYN data for direct IPv4 VTEP pods")
+	flags.Bool("vtep-service-udp-expiry", false, "Expire UDP reservations after five idle minutes and two minutes of quarantine")
+	flags.Bool("vtep-tcp-fast-open", false, "Allow cookie-bearing TCP Fast Open SYN data for IPv4 VTEP pods and Services")
 	flags.Bool("vtep-service-preserve-client-ip", false, "Preserve client IP for local IPv4 TCP Services; reserve translated port range")
-	flags.Bool("vtep-service-udp", false, "Allow UDP LoadBalancer VIPs with local backends and drain-only reservations")
-	flags.Bool("vtep-service-node-port", false, "Allow routable IPv4 TCP NodePort frontends")
-	flags.Bool("vtep-service-cluster-ip", false, "Allow externally routable IPv4 TCP ClusterIP frontends")
+	flags.Bool("vtep-service-udp", false, "Allow local UDP Service backends")
+	flags.Bool("vtep-service-node-port", false, "Allow routable IPv4 NodePort frontends")
+	flags.Bool("vtep-service-cluster-ip", false, "Allow externally routable IPv4 ClusterIP frontends")
 	flags.StringSlice(ServicePeerFlag, r.VTEPServicePeerIdentities, "Experimental Service tenant mappings: IPv4=ID=vtep-tenant-name for every peer")
 }
 

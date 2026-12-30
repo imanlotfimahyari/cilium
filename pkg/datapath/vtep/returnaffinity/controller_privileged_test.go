@@ -233,7 +233,7 @@ func TestPrivilegedSocketControllerLifecycle(t *testing.T) {
 		var forwardKey [24]byte
 		var replyKey [12]byte
 		var forwardValue [8]byte
-		var binding [64]byte
+		var binding [72]byte
 		copy(forwardKey[:4], request[16:20])
 		copy(forwardKey[12:16], request[24:28])
 		forwardKey[22] = unix.IPPROTO_TCP

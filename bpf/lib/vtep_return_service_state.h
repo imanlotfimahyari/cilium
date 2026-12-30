@@ -35,13 +35,38 @@ static __always_inline __u64 vtep_service_deadline4(void)
 static __always_inline bool
 vtep_service_child4(struct vtep_service_binding4 *binding, __u64 cookie, bool closing)
 {
-	if (!cookie || binding->backend_node || vtep_service_state4(binding))
+	__u64 state = vtep_service_state4(binding);
+
+	/* Linux publishes a Fast Open child before sending its SYN-ACK. */
+	if (!cookie || binding->backend_node ||
+	    (state && !(binding->syn_bytes && (state & VTEP_SERVICE_PENDING))))
 		return false;
 	if (!closing)
 		return !__sync_val_compare_and_swap(&binding->socket_cookie, 0, cookie);
 	if (__sync_val_compare_and_swap(&binding->socket_cookie, 0, 0) != cookie)
 		return false;
-	return !__sync_val_compare_and_swap(&binding->lifecycle, 0, vtep_service_deadline4());
+	return __sync_val_compare_and_swap(&binding->lifecycle, state, vtep_service_deadline4()) == state;
+}
+
+/* Only for deployments with a bounded UDP response lifetime. After five
+ * minutes idle, reject late traffic for two more minutes before port reuse.
+ * Never revive an expired entry or race the collector's claim.
+ */
+#define VTEP_UDP_IDLE_NS (300ULL * 1000000000)
+static __always_inline bool vtep_udp_touch4(struct vtep_service_binding4 *binding)
+{
+	__u64 state = vtep_service_state4(binding);
+	__u64 now = ktime_get_ns(), next = now + VTEP_UDP_IDLE_NS + VTEP_SERVICE_QUIET_NS;
+	__u64 old;
+
+	if (!state)
+		return true; /* Default: permanent reservation. */
+	if (state <= now + VTEP_SERVICE_QUIET_NS)
+		return false;
+	if (next <= state)
+		return true;
+	old = __sync_val_compare_and_swap(&binding->lifecycle, state, next);
+	return old == state || old >= next;
 }
 
 #ifndef VTEP_SERVICE_COLLECTOR
@@ -53,6 +78,8 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 	__u64 state = vtep_service_state4(binding);
 	__u16 header_len = tcp->doff * 4;
 	__u32 ack = bpf_ntohl(tcp->ack_seq);
+	__u32 first = bpf_ntohl(binding->client_isn) + 1;
+	bool accepted = binding->syn_bytes && ack == first + binding->syn_bytes;
 
 	if (state == VTEP_SERVICE_COLLECTING || state == VTEP_SERVICE_RETRY_REVERSE ||
 	    header_len < sizeof(*tcp) ||
@@ -62,8 +89,9 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 	if (tcp->syn && state && !(state & VTEP_SERVICE_PENDING))
 		return false;
 	if (tcp->syn && (tcp->fin || tcp->rst ||
-			 (reply ? (!tcp->ack || ack != bpf_ntohl(binding->client_isn) + 1) :
-			  (tcp->ack || tcp->seq != binding->client_isn || header_len != tcp_len))))
+			 (reply ? (!tcp->ack || (ack != first && !accepted)) :
+			  (tcp->ack || tcp->seq != binding->client_isn ||
+			   (header_len != tcp_len && (__u32)(tcp_len - header_len) != binding->syn_bytes)))))
 		return false;
 
 	if (state & VTEP_SERVICE_PENDING) {
@@ -72,7 +100,11 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 		if (tcp->syn) {
 			__u64 phase = reply ? VTEP_SERVICE_SYNACK : (state & VTEP_SERVICE_PENDING);
 
-			now = phase | vtep_service_deadline4();
+			/* A backend acknowledging the entire SYN payload has
+			 * already created the child. Do not expire it as half-open.
+			 * An ISN+1 ACK uses the ordinary fallback handshake.
+			 */
+			now = reply && accepted ? 0 : phase | vtep_service_deadline4();
 			old = __sync_val_compare_and_swap(&binding->lifecycle, state, now);
 			return old == state || !old;
 		}
