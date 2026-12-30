@@ -19,6 +19,8 @@ import (
 	"github.com/cilium/cilium/pkg/datapath/vtep/returnaffinity"
 	"github.com/cilium/cilium/pkg/defaults"
 	"github.com/cilium/cilium/pkg/identity"
+	"github.com/cilium/cilium/pkg/identity/cache"
+	"github.com/cilium/cilium/pkg/labels"
 	"github.com/cilium/cilium/pkg/mac"
 	"github.com/cilium/cilium/pkg/maps/vtep"
 	"github.com/cilium/cilium/pkg/option"
@@ -47,20 +49,30 @@ type vtepManagerParams struct {
 	Lifecycle cell.Lifecycle
 	JobGroup  job.Group
 
-	VTEPMap  vtep.Map
-	Config   config
-	Affinity *returnaffinity.Controller
-	Tunnel   tunnel.Config
+	Allocator cache.IdentityAllocator `optional:"true"`
+	VTEPMap   vtep.Map
+	Config    config
+	Affinity  *returnaffinity.Controller
+	Tunnel    tunnel.Config
 }
 
 func newVTEPManager(params vtepManagerParams) error {
-	if params.Config.VTEPServiceRemoteUDP && (!params.Config.VTEPServiceUDP || len(params.Config.VTEPServicePeerIdentities) == 0) {
+	assignments := params.Config.VTEPServicePeerIdentities
+	local := len(params.Config.VTEPServiceLocalTenants) > 0
+	if local {
+		if len(assignments) > 0 || params.Allocator == nil || !option.NetworkPolicyEnabled(option.Config) || !option.Config.RestoreState {
+			return fmt.Errorf("local VTEP tenants require policy, restore-state, an allocator and no reserved peer assignments")
+		}
+		assignments = params.Config.VTEPServiceLocalTenants
+		identity.RegisterLocalLabelSource("vtep")
+	}
+	if params.Config.VTEPServiceRemoteUDP && (!params.Config.VTEPServiceUDP || len(assignments) == 0) {
 		return fmt.Errorf("vtep-service-remote-udp requires UDP and explicit tenant identities")
 	}
 	if params.Config.VTEPServiceUDPExpiry && !params.Config.VTEPServiceUDP {
 		return fmt.Errorf("vtep-service-udp-expiry requires vtep-service-udp")
 	}
-	if (len(params.Config.VTEPServicePeerIdentities) != 0 || params.Config.VTEPTCPFastOpen || params.Config.VTEPServicePreserveClientIP || params.Config.VTEPServiceUDP || params.Config.VTEPServiceNodePort || params.Config.VTEPServiceClusterIP || len(params.Config.VTEPDrainingPeers) > 0) &&
+	if (len(assignments) != 0 || params.Config.VTEPTCPFastOpen || params.Config.VTEPServicePreserveClientIP || params.Config.VTEPServiceUDP || params.Config.VTEPServiceNodePort || params.Config.VTEPServiceClusterIP || len(params.Config.VTEPDrainingPeers) > 0) &&
 		(!option.Config.EnableVTEP || params.Affinity == nil || !params.Affinity.Enabled() ||
 			(params.Tunnel.EncapProtocol() != tunnel.Geneve && params.Tunnel.EncapProtocol() != tunnel.VXLAN)) {
 		return fmt.Errorf("vtep-service-peer-identities requires experimental VXLAN or Geneve VTEP return affinity")
@@ -98,17 +110,28 @@ func newVTEPManager(params vtepManagerParams) error {
 			peers[i].Address = p.As4()
 			copy(peers[i].MAC[:], validatedConfig.vtepMACs[i][:])
 		}
-		tenants, err := ServiceTenantLabels(params.Config.VTEPServicePeerIdentities, option.Config.FixedIdentityMapping)
+		legacy := option.Config.FixedIdentityMapping
+		if local {
+			legacy = nil
+		}
+		tenants, err := ServiceTenantLabels(assignments, legacy)
 		if err != nil {
 			return err
 		}
 		for id, label := range tenants {
-			if identity.GetReservedID(label).StringID() != id {
+			if !local && identity.GetReservedID(label).StringID() != id {
 				return fmt.Errorf("VTEP tenant identity was not registered before policy initialization")
 			}
 		}
-		if err := configureServiceIdentities(peers, params.Config.VTEPServicePeerIdentities, tenants); err != nil {
+		if err := configureServiceIdentities(peers, assignments, tenants); err != nil {
 			return err
+		}
+		if local {
+			if err := params.Affinity.ConfigureLocalTenants(func(name string, old uint32) (uint32, error) {
+				return allocateTenant(params.Allocator, name, old)
+			}); err != nil {
+				return err
+			}
 		}
 		if err := params.Affinity.ConfigurePeers(peers); err != nil {
 			return err
@@ -220,6 +243,7 @@ type config struct {
 	VTEPEndpoint                []string
 	VTEPCIDR                    []string
 	VTEPMAC                     []string
+	VTEPServiceLocalTenants     []string
 	VTEPServicePeerIdentities   []string
 	VTEPServiceRemoteUDP        bool
 	VTEPServiceUDPExpiry        bool
@@ -246,6 +270,7 @@ func (r config) Flags(flags *pflag.FlagSet) {
 	flags.Bool("vtep-service-udp", false, "Allow local UDP Service backends")
 	flags.Bool("vtep-service-node-port", false, "Allow routable IPv4 NodePort frontends")
 	flags.Bool("vtep-service-cluster-ip", false, "Allow externally routable IPv4 ClusterIP frontends")
+	flags.StringSlice("vtep-service-local-tenants", r.VTEPServiceLocalTenants, "Experimental Service tenant mappings: IPv4=relay-slot=vtep-tenant-name; use node-local policy identities")
 	flags.StringSlice(ServicePeerFlag, r.VTEPServicePeerIdentities, "Experimental Service tenant mappings: IPv4=ID=vtep-tenant-name for every peer")
 }
 
@@ -297,4 +322,22 @@ func (r config) validatedConfig() (*vtepManagerConfig, error) {
 	}
 
 	return &config, nil
+}
+
+// A relay slot is not a policy identity. Allocate the label in the receiving
+// node's local scope and verify the allocator actually honored the request.
+func allocateTenant(a cache.IdentityAllocator, name string, previous uint32) (uint32, error) {
+	want := labels.Labels{"tenant": labels.NewLabel("tenant", name, "vtep")}
+	old := identity.NumericIdentity(previous)
+	if old != 0 && !old.HasLocalScope() {
+		return 0, fmt.Errorf("invalid restored VTEP policy identity")
+	}
+	id, _, err := a.AllocateLocalIdentity(want, true, old)
+	if err != nil {
+		return 0, err
+	}
+	if id == nil || !id.ID.HasLocalScope() || !id.Labels.Equals(want) || (old != 0 && id.ID != old) {
+		return 0, fmt.Errorf("cannot recover exact VTEP tenant identity")
+	}
+	return uint32(id.ID), nil
 }

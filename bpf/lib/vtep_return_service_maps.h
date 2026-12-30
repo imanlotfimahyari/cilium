@@ -61,11 +61,18 @@ struct {
 	__type(value, struct vtep_service_binding4);
 } cilium_vtep_svc_rev4 __section_maps_btf;
 
-/* IDs assigned only at Service delivery, never accepted from the tunnel VNI. */
+/* Stable relay slot -> receiving node's policy identity. The policy
+ * identity is never read from a tunnel option or an inner MAC.
+ */
+struct vtep_tenant4 {
+	__u32 policy_id;
+	__u32 permissions;
+};
+
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
 	__uint(max_entries, 64);
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, __u32);
-	__type(value, __u8);
+	__type(value, struct vtep_tenant4);
 } cilium_vtep_svc_ids __section_maps_btf;

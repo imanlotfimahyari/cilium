@@ -112,14 +112,14 @@ func (c *Controller) restorePeer(i int, got [8]byte) ([8]byte, error) {
 
 // Validate every pin before recording intent or updating any gateway.
 func (c *Controller) restoreAdmission() error {
-	ids := make(map[uint32]uint8)
+	ids := make(map[uint32][2]uint32)
 	for _, peer := range c.peers {
 		if peer.ServiceIdentity != 0 {
 			ids[uint32(peer.ServiceIdentity)] = peer.servicePermissions()
 		}
 	}
 	var id uint32
-	var permission uint8
+	var permission [2]uint32
 	pinned := c.bundle.maps[ServiceIdentityMap].Iterate()
 	for pinned.Next(&id, &permission) {
 		if expected, ok := ids[id]; !ok || permission != expected {
@@ -203,6 +203,7 @@ type ControllerConfig struct {
 // Closing descriptors preserves links, maps and readiness across agent restart.
 // Only an explicit, verified drain permits a disabled agent to remove pins.
 type Controller struct {
+	localTenant                   func(string, uint32) (uint32, error)
 	serviceMax                    uint32
 	draining                      map[[4]byte]bool
 	mu                            sync.Mutex
@@ -263,6 +264,9 @@ func (c *Controller) ConfigurePeers(peers []Peer) error {
 	peers = slices.Clone(peers)
 	slices.SortFunc(peers, func(a, b Peer) int { return bytes.Compare(a.Address[:], b.Address[:]) })
 	for i, p := range peers {
+		if p.LocalPolicyID != 0 {
+			return fmt.Errorf("policy IDs must be allocated, not configured")
+		}
 		if p.RemoteUDP && (p.ServiceFlags&PeerUDP == 0 || p.ServiceIdentity < 128) {
 			return fmt.Errorf("remote UDP requires UDP and a tenant identity")
 		}
@@ -321,6 +325,11 @@ func (c *Controller) Start() (err error) {
 	boot, err := bootID()
 	if err != nil {
 		return err
+	}
+	if c.cfg.Enabled && c.localTenant != nil {
+		if err := c.resolveTenants(j); err != nil {
+			return err
+		}
 	}
 	if missingErr := (j.Version == 0); missingErr {
 		if entries, err := os.ReadDir(c.cfg.Pins); err == nil && len(entries) > 0 {
@@ -813,9 +822,66 @@ func drained(m membership) error {
 	return nil
 }
 
-func (p Peer) servicePermissions() uint8 {
-	if p.RemoteUDP {
-		return 3 // tenant membership plus remote UDP
+func (p Peer) servicePermissions() [2]uint32 {
+	policy := p.LocalPolicyID
+	if policy == 0 {
+		policy = uint32(p.ServiceIdentity)
 	}
-	return 1
+	flags := uint32(1)
+	if p.RemoteUDP {
+		flags |= 2
+	}
+	return [2]uint32{policy, flags}
+}
+
+// ConfigureLocalTenants installs the allocator before lifecycle startup.
+// The controller retains one reference per label for the agent lifetime:
+// pinned endpoints can still enforce policy while the agent is stopping.
+func (c *Controller) ConfigureLocalTenants(allocate func(string, uint32) (uint32, error)) error {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if allocate == nil || c.started || c.localTenant != nil {
+		return fmt.Errorf("invalid VTEP tenant allocator configuration")
+	}
+	c.localTenant = allocate
+	return nil
+}
+
+func (c *Controller) resolveTenants(j socketJournal) error {
+	restore := j.Version != 0 && !j.Disabled
+	if restore && len(j.Peers) != len(c.peers) {
+		return fmt.Errorf("VTEP tenant set changed")
+	}
+	resolved := slices.Clone(c.peers)
+	allocated := map[string]uint32{}
+	owners := map[uint32]string{}
+	for i, p := range resolved {
+		if p.ServiceLabel == "" || p.ServiceIdentity < 128 {
+			return fmt.Errorf("missing VTEP tenant assignment")
+		}
+		var previous uint32
+		if restore {
+			old := j.Peers[i]
+			if old.Address != p.Address || old.ServiceLabel != p.ServiceLabel || old.ServiceIdentity != p.ServiceIdentity || old.LocalPolicyID == 0 {
+				return fmt.Errorf("VTEP tenant mapping or identity mode changed; drain and disable first")
+			}
+			previous = old.LocalPolicyID
+		}
+		id, ok := allocated[p.ServiceLabel]
+		if !ok {
+			var err error
+			id, err = c.localTenant(p.ServiceLabel, previous)
+			if err != nil {
+				return fmt.Errorf("allocate VTEP policy identity: %w", err)
+			}
+			allocated[p.ServiceLabel] = id
+		}
+		if id == 0 || (previous != 0 && id != previous) || (owners[id] != "" && owners[id] != p.ServiceLabel) {
+			return fmt.Errorf("missing, changed or conflicting VTEP local identity")
+		}
+		owners[id] = p.ServiceLabel
+		resolved[i].LocalPolicyID = id
+	}
+	c.peers = resolved
+	return nil
 }

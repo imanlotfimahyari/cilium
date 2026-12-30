@@ -2845,7 +2845,9 @@ vtep:
     drainingPeers: []
     # -- Allow local IPv4 UDP Services; NodePort and ClusterIP also require their own switches.
     udp: false
-    # -- Relay to remote backends. Requires udp and explicit vtep-service-peer-identities.
+    # -- Allocate node-local policy identities. One IPv4=slot=vtep-tenant-name per peer.
+    localTenants: []
+    # -- Relay to remote backends. Requires udp and explicit tenant mappings.
     remoteUDP: false
     # -- Assume bounded UDP response lifetime: 5 min idle + 2 min quarantine before reuse.
     udpExpiry: false

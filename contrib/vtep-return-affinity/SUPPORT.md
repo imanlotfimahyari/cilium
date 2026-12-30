@@ -11,7 +11,7 @@ only their named checkpoints.
 Integration snapshot: upstream `a6620aa8fede33c2e245ab3d35f39b992047518a`,
 29 December 2026, on `experimental/vtep-return-affinity-lab-v29`.
 Earlier Geneve packet evidence is from isolated Debian and AL2023 VM fixtures.
-Schema 10 records Service SYN payload length and supports optional UDP expiry. Re-run all packet cases
+Schema 11 separates relay slots from local tenant policy IDs. Re-run all packet cases
 before using this revision; prior results are not validation of the new paths.
 This is an experimental, default-off personal-fork feature.
 
@@ -27,7 +27,7 @@ This is an experimental, default-off personal-fork feature.
 | Routable NodePort and ClusterIP | Separate opt-ins; IPv4 TCP, Cluster traffic policy and normal routability checks only | Synthetic frontend fixtures added; real reconciler, policy and network tests pending |
 | Local and remote IPv4 UDP LoadBalancer, NodePort and routable ClusterIP | Opt-in with protocol-specific forward keys, exclusive router ports, policy and local reply CT validation; remote replies require trusted backend node and IP cache identity | Two-peer VXLAN and Geneve tests added, kernel runs pending |
 | Service SYN cookies | Exact peer and Service origin checked at issuance, ACK, child and reply on both overlays | Forced-cookie tests added, kernel and restart runs pending |
-| Service tenant ingress policy | Optional user-reserved Cilium policy identity per exact peer, applied after local binding or remote relay verification | Isolated packet fixtures cover overlapping client tuples and per-tenant policy denial. Kubernetes policy selector deployment is pending |
+| Service tenant ingress policy | Optional node-local or user-reserved Cilium policy identity per exact peer, applied after local binding or remote relay verification | Isolated packet fixtures cover overlapping client tuples and per-tenant policy denial. Kubernetes policy selector deployment is pending |
 | Service binding reclamation | Collector removes unanswered SYNs, unconfirmed SYN-ACKs and completed FIN exchanges or verified local socket closes after a 120-second quiet period. Active bindings have no idle eviction | Isolated fixtures exercise both eligible states and preserve active traffic. Production churn and delayed-packet bounds remain unmeasured |
 | AF_INET and AF_INET6 listeners accepting IPv4 | Present; both mapped addresses checked against kernel IPv4 fields | Tested in isolated fixtures; IPv6 forwarding is outside scope |
 | TIME-WAIT pure IPv4 ACK replies | Present; exact socket-incarnation transfer and one-time packet proof | Tested with queued ACKs, tuple reuse, policy/CT, duplicates and GC under the reviewed buffering contract |
@@ -55,14 +55,31 @@ respective checkpoints.
 | Selection | Newly created eligible synchronous CNI endpoints; recreate existing pods to opt in; install hooks before listening |
 | Peers | Exact configured outer IP/tunnel MAC pairs; client ranges separate from node/pod/Service ranges; underlay must enforce trusted origins |
 | Configuration lifecycle | Startup-only flag; explicit agent rollout; peer admission can pause live via the agent shell or on restart via Helm; identity and address remain frozen; same-gateway MAC rotation requires both holds; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
-| State compatibility | Canonical map schema 10 and journal format 2. Drain and disable schema 9 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
+| State compatibility | Canonical map schema 11 and journal format 2. Drain and disable schema 10 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
 
 Exact peer matching relies on trusted underlay origins. Configure underlay
 source enforcement for the admitted external endpoints and cluster node peers.
 
 By default both backend placements see the ingress Cilium router IP as the TCP client.
 Service source ranges use the original client IP before NAT. Pod ingress
-policy defaults to WORLD. To distinguish tenants, configure identical
+policy defaults to WORLD. There are two mutually exclusive assignment modes.
+Use identical assignments on every participating node. Neither mode provides
+cryptographic peer authentication. Drain and disable before changing modes.
+
+**Node-local policy identity (experimental):** set
+`vtep.experimentalReturnAffinity.localTenants` to a list of
+`peerIPv4=slot=vtep-tenant-name` strings. Slots 128–255 identify tenants on
+the relay only; they do not reserve Cilium identities. The agent allocates
+the label `vtep:tenant=vtep-tenant-name` in the local allocator, once per
+label per node. The same tenant may have different policy IDs on different
+nodes. Require policy enforcement and restore-state. Each receiving node
+checks its own assignment before ingress policy. Changed IDs, labels, mode
+or missing pins prevent restoration. Use a source-qualified selector;
+verify policy selection and denial on a cluster before relying on this mode.
+Do not mix modes between nodes. Matching slots cannot detect inconsistent
+label configuration across nodes.
+
+**Legacy reserved identity:** configure identical
 `vtep-service-peer-identities` entries (`peerIPv4=ID=vtep-tenant-name`) on
 participating nodes. Apply the tenant policies before enabling the mapping.
 The peer mapping must cover every exact VTEP. Multiple peers may share one
@@ -73,8 +90,8 @@ local binding or the remote relay. Tenant IDs are rejected on ingress tunnel
 VNIs. Direct-pod traffic retains its existing policy identity. After draining
 the old runtime, remove these tenants from `fixed-identity-mapping` and append
 each existing label to its peer assignment. Conflicting legacy IDs and labels
-abort startup. The daemon still uses Cilium's user-reserved identity registry;
-this does not allocate dynamic identities or isolate identical direct tuples.
+abort startup. This legacy mode uses the reserved identity registry. Neither mode
+isolates identical direct TCP tuples in a single network namespace.
 
 Geneve relays use a tunnel option. VXLAN relays use the inner source MAC
 (tag 0x5e, one-byte expected identity, four-byte peer IPv4) between nodes only.
@@ -107,7 +124,8 @@ Only apply them with the patched agent and existing prerequisites above.
 | `drainingPeers` | [] | List of exact configured peers. Roll the agent to stop new Service reservations and direct inbound SYN admissions. Existing bindings still forward. Remove from this list and restart to release the configuration hold. Manual holds are independent. |
 | `tcpFastOpen` | false | Experimental cookie-bearing Fast Open on direct IPv4 pod and Service TCP. Requires a TFO-enabled listener and kernel. |
 | `preserveClientIP` | false | TCP only. Translate the client port but retain its IPv4 address. Requires local backends only; a remote selection is rejected without retry. |
-| `remoteUDP` | false | Requires `udp=true` and explicit `extraConfig.vtep-service-peer-identities` on all nodes. No fallback to a local backend. |
+| `localTenants` | [] | Allocate local policy IDs for exact peer assignments. Mutually exclusive with reserved assignments. |
+| `remoteUDP` | false | Requires `udp=true` and explicit tenant mappings on all nodes. No fallback to a local backend. |
 | `udpExpiry` | false | Optional bounded UDP idle reclamation; see delayed reply restrictions below. |
 | `udp` | false | IPv4 UDP Services with local backends by default. NodePort and ClusterIP also require their frontend switches. Reserve UDP ports 10000–19999 on the router as well. |
 | `nodePort` | false | Allow routable NodePort entries in the Cilium LB map. Does not advertise node addresses. |

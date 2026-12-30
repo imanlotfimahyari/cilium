@@ -554,7 +554,11 @@ resolve_srcid_from_tunnel(struct __ctx_buff *ctx, __be16 proto,
 	if (vtep_service_enabled4() && *src_sec_identity != WORLD_ID) {
 		__be32 peer = bpf_htonl(key.remote_ipv4);
 
-		if (map_lookup_elem(&cilium_vtep_svc_ids, src_sec_identity) ||
+		const struct vtep_tenant4 *tenant = map_lookup_elem(&cilium_vtep_svc_ids,
+									   src_sec_identity);
+
+		if ((tenant && tenant->policy_id == *src_sec_identity) ||
+		    (*src_sec_identity & IDENTITY_LOCAL_SCOPE_MASK) == IDENTITY_LOCAL_SCOPE_CIDR ||
 		    map_lookup_elem(&cilium_vtep_peers4, &peer))
 			return DROP_INVALID_IDENTITY;
 	}

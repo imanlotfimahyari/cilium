@@ -7923,6 +7923,7 @@
           "$comment": "This file was not reviewed by a human before submission.",
           "properties": {
             "udp": {"type": "boolean"},
+            "localTenants": {"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string","pattern":"^[0-9.]+=[0-9]+=vtep-tenant-[a-z0-9-]+$"}},
             "remoteUDP": {"type": "boolean"},
             "udpExpiry": {"type": "boolean"},
             "tcpFastOpen": {"type": "boolean"},

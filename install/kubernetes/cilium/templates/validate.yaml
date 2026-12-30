@@ -25,10 +25,15 @@
   {{- if and .Values.vtep.experimentalReturnAffinity.udpExpiry (not .Values.vtep.experimentalReturnAffinity.udp) }}
     {{- fail "vtep.experimentalReturnAffinity.udpExpiry requires udp=true" }}
   {{- end }}
-  {{- if and .Values.vtep.experimentalReturnAffinity.remoteUDP (or (not .Values.vtep.experimentalReturnAffinity.udp) (empty (index .Values.extraConfig "vtep-service-peer-identities"))) }}
-    {{- fail "remoteUDP requires udp=true and explicit vtep-service-peer-identities" }}
+  {{- $local := .Values.vtep.experimentalReturnAffinity.localTenants }}
+  {{- $reserved := index .Values.extraConfig "vtep-service-peer-identities" }}
+  {{- if and $local $reserved }}
+    {{- fail "localTenants and reserved VTEP assignments are mutually exclusive" }}
   {{- end }}
-  {{- range $k := list "vtep-service-remote-udp" "vtep-service-udp-expiry" "vtep-tcp-fast-open" "vtep-service-preserve-client-ip" "vtep-service-udp" "vtep-service-map-max" "vtep-service-node-port" "vtep-service-cluster-ip" "vtep-draining-peers" }}
+  {{- if and .Values.vtep.experimentalReturnAffinity.remoteUDP (or (not .Values.vtep.experimentalReturnAffinity.udp) (and (empty $reserved) (empty $local))) }}
+    {{- fail "remoteUDP requires udp=true and explicit tenant assignments" }}
+  {{- end }}
+  {{- range $k := list "vtep-service-local-tenants" "vtep-service-remote-udp" "vtep-service-udp-expiry" "vtep-tcp-fast-open" "vtep-service-preserve-client-ip" "vtep-service-udp" "vtep-service-map-max" "vtep-service-node-port" "vtep-service-cluster-ip" "vtep-draining-peers" }}
     {{- if hasKey $.Values.extraConfig $k }}
       {{- fail (printf "configure %s via vtep.experimentalReturnAffinity" $k) }}
     {{- end }}

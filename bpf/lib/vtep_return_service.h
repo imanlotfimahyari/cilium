@@ -69,12 +69,12 @@ static __always_inline __u32 vtep_service_peer_identity4(const struct vtep_socke
 static __always_inline bool vtep_remote_udp4(const struct vtep_socket_peer *peer)
 {
 	__u32 id = vtep_service_peer_identity4(peer);
-	const __u8 *permission;
+	const struct vtep_tenant4 *permission;
 
 	if (id == WORLD_ID || !(peer->service_identity & VTEP_PEER_UDP))
 		return false;
 	permission = map_lookup_elem(&cilium_vtep_svc_ids, &id);
-	return permission && *permission == 3;
+	return permission && (permission->permissions & 3) == 3;
 }
 
 static __always_inline struct vtep_service_relay_opt
@@ -176,6 +176,22 @@ vtep_service_relay4(struct __ctx_buff *ctx, __be32 router, __be32 peer, __u32 *i
 }
 
 #ifdef IS_BPF_LXC
+static __always_inline int vtep_resolve_tenant4(__u32 *identity)
+{
+	const struct vtep_tenant4 *tenant;
+	__u32 slot = *identity;
+
+	if (slot == WORLD_ID)
+		return CTX_ACT_OK;
+	tenant = map_lookup_elem(&cilium_vtep_svc_ids, &slot);
+	if (!tenant || !(tenant->permissions & 1) ||
+	    (tenant->policy_id != slot &&
+	     (tenant->policy_id & IDENTITY_LOCAL_SCOPE_MASK) != IDENTITY_LOCAL_SCOPE_CIDR))
+		return DROP_INVALID_IDENTITY;
+	*identity = tenant->policy_id;
+	return CTX_ACT_OK;
+}
+
 static __always_inline int
 vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 		      __u32 *identity, bool from_tunnel, __be32 *external_peer)
@@ -239,7 +255,7 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 				return DROP_INVALID_IDENTITY;
 		}
 		ctx_store_meta(ctx, CB_3, VTEP_SERVICE_REMOTE_DELIVERY);
-		return CTX_ACT_OK;
+		return vtep_resolve_tenant4(identity);
 	}
 
 	external = map_lookup_elem(&cilium_vtep_peers4, &peer);
@@ -260,7 +276,7 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 		return DROP_NAT_NO_MAPPING;
 	*identity = vtep_service_peer_identity4(external);
 	*external_peer = peer;
-	return CTX_ACT_OK;
+	return vtep_resolve_tenant4(identity);
 }
 #endif /* IS_BPF_LXC */
 

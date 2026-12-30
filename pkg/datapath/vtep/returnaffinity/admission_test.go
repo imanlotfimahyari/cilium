@@ -175,3 +175,46 @@ func TestIncompleteRemoteClose(t *testing.T) {
 		t.Fatal("counted quarantined binding")
 	}
 }
+
+func TestLocalTenantJournal(t *testing.T) {
+	peers := []Peer{
+		{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}, ServiceLabel: "vtep-tenant-a", ServiceIdentity: 128},
+		{Address: [4]byte{192, 0, 2, 2}, MAC: [6]byte{2, 2}, ServiceLabel: "vtep-tenant-a", ServiceIdentity: 128},
+	}
+	cfg := ControllerConfig{Enabled: true, Journal: t.TempDir() + "/journal", Pins: t.TempDir()}
+	start := func(expected, result uint32) error {
+		c := NewController(nil, cfg)
+		defer c.Close()
+		if err := c.ConfigurePeers(peers); err != nil {
+			t.Fatal(err)
+		}
+		calls := 0
+		if err := c.ConfigureLocalTenants(func(name string, old uint32) (uint32, error) {
+			calls++
+			if old != expected || name != "vtep-tenant-a" {
+				t.Fatal(name, old)
+			}
+			return result, nil
+		}); err != nil {
+			t.Fatal(err)
+		}
+		err := c.Start()
+		if calls != 1 {
+			t.Fatal("shared label allocated more than once", calls)
+		}
+		if err == nil && c.peers[1].servicePermissions() != [2]uint32{result, 1} {
+			t.Fatal("wrong policy mapping")
+		}
+		return err
+	}
+	const id = 0x1000011
+	if err := start(0, id); err != nil {
+		t.Fatal(err)
+	}
+	if err := start(id, id+1); err == nil {
+		t.Fatal("changed identity accepted")
+	}
+	if err := start(id, id); err != nil {
+		t.Fatal(err)
+	}
+}

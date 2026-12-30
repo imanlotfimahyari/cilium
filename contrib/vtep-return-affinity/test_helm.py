@@ -90,6 +90,16 @@ class HelmAffinityTests(unittest.TestCase):
             opts["serviceMapMax"] = size
             self.assertNotEqual(self.render(values, check=False).returncode, 0)
 
+    def test_local_tenants(self):
+        values = self.enabled()
+        slots = ["192.0.2.1=128=vtep-tenant-a", "192.0.2.2=129=vtep-tenant-b"]
+        values["vtep"]["experimentalReturnAffinity"].update(localTenants=slots, udp=True, remoteUDP=True)
+        config = yaml.safe_load(self.render(values).stdout)["data"]
+        self.assertEqual(config["vtep-service-local-tenants"], ",".join(slots))
+        self.assertNotIn("vtep-service-peer-identities", config)
+        values["extraConfig"] = {"vtep-service-peer-identities": ",".join(slots)}
+        self.assertIn("mutually exclusive", self.render(values, check=False).stderr)
+
     def test_vxlan_tenant_config(self):
         peers = "192.0.2.1=128=vtep-tenant-a,192.0.2.2=129=vtep-tenant-b"
         values = self.enabled() | {"tunnelProtocol": "vxlan", "extraConfig": {"vtep-service-peer-identities": peers}}

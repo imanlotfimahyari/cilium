@@ -62,6 +62,7 @@ func serviceCases(t *testing.T, geneve, remote bool) {
 		}
 	}
 	for _, frontend := range []serviceFrontend{
+		{"LocalTenant", 1<<5 | 1<<6, 0},
 		{"FastOpen", 1<<5 | 1<<6, 1 << 14},
 		{"LoadBalancer", 1<<5 | 1<<6, 0},
 		{"NodePort", 1<<1 | 1<<6, 1 << 9},
@@ -198,18 +199,27 @@ func checkServicePeers(t *testing.T, frontend serviceFrontend, entry, backend *h
 		Port                uint16
 	}
 	servicePolicy := [2]policyKey{{Prefix: 40, Identity: 128}, {Prefix: 40, Identity: 129}}
-	permissions := uint8(1)
+	if frontend.name == "LocalTenant" {
+		servicePolicy[0].Identity = 0x1000011
+		servicePolicy[1].Identity = 0x1000012
+	}
+	permissions := uint32(1)
 	if entry != backend && frontend.permission&(1<<11) != 0 {
 		permissions = 3
 	}
 	for i, key := range servicePolicy {
 		for _, collection := range []*ebpf.Collection{entryOverlay, backendOverlay} {
-			if err := collection.Maps["cilium_vtep_svc_ids"].Update(key.Identity, permissions, ebpf.UpdateAny); err != nil {
+			slot := uint32(128 + i)
+			policyID := key.Identity
+			if frontend.name == "LocalTenant" && collection != backendOverlay {
+				policyID += 100
+			}
+			if err := collection.Maps["cilium_vtep_svc_ids"].Update(slot, [2]uint32{policyID, permissions}, ebpf.UpdateAny); err != nil {
 				t.Fatal(err)
 			}
 			var value [8]byte
 			copy(value[:], entry.peerVTEP[i].Attrs().HardwareAddr)
-			binary.NativeEndian.PutUint16(value[6:], uint16(key.Identity)|frontend.permission)
+			binary.NativeEndian.PutUint16(value[6:], uint16(slot)|frontend.permission)
 			if err := collection.Maps["cilium_vtep_peers4"].Update(wireIP(entry.under[i].ip), value, ebpf.UpdateAny); err != nil {
 				t.Fatal(err)
 			}
@@ -367,7 +377,7 @@ func checkServicePeers(t *testing.T, frontend serviceFrontend, entry, backend *h
 			t.Fatal(err)
 		}
 		wrong := original
-		binary.NativeEndian.PutUint16(wrong[6:], uint16(servicePolicy[1].Identity)|frontend.permission)
+		binary.NativeEndian.PutUint16(wrong[6:], uint16(129)|frontend.permission)
 		if err := peers.Update(key, wrong, ebpf.UpdateExist); err != nil {
 			t.Fatal(err)
 		}
@@ -622,7 +632,7 @@ func checkServiceUDP(t *testing.T, f, backend *handoffFixture, overlay, backendO
 		// Revoking either side must block delivery even for a cached tuple.
 		for _, side := range []*ebpf.Collection{backendOverlay, overlay} {
 			ids := side.Maps["cilium_vtep_svc_ids"]
-			if err := ids.Update(uint32(128), uint8(1), ebpf.UpdateExist); err != nil {
+			if err := ids.Update(uint32(128), [2]uint32{128, 1}, ebpf.UpdateExist); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := a.Write([]byte{9}); err != nil {
@@ -635,7 +645,7 @@ func checkServiceUDP(t *testing.T, f, backend *handoffFixture, overlay, backendO
 			if _, _, err := server.ReadFromUDP(buf[:]); !errors.Is(err, os.ErrDeadlineExceeded) {
 				t.Fatalf("remote UDP delivered without permission: %v", err)
 			}
-			if err := ids.Update(uint32(128), uint8(3), ebpf.UpdateExist); err != nil {
+			if err := ids.Update(uint32(128), [2]uint32{128, 3}, ebpf.UpdateExist); err != nil {
 				t.Fatal(err)
 			}
 			if exchange(a, 10) != first {

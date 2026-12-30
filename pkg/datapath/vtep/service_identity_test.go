@@ -5,6 +5,8 @@
 package vtep
 
 import (
+	"github.com/cilium/cilium/pkg/identity"
+	testidentity "github.com/cilium/cilium/pkg/testutils/identity"
 	"strings"
 	"testing"
 
@@ -104,5 +106,28 @@ func TestTenantMigration(t *testing.T) {
 		if _, err := ServiceTenantLabels(append(mapping, entry), nil); err == nil {
 			t.Fatal("accepted invalid tenant")
 		}
+	}
+}
+
+func TestLocalTenantIdentityAllocation(t *testing.T) {
+	identity.RegisterLocalLabelSource("vtep")
+	a := testidentity.NewMockIdentityAllocator(nil)
+	first, err := allocateTenant(a, "vtep-tenant-a", 0)
+	if err != nil || !identity.NumericIdentity(first).HasLocalScope() {
+		t.Fatal(first, err)
+	}
+	second, err := allocateTenant(a, "vtep-tenant-b", 0)
+	if err != nil || first == second {
+		t.Fatal(second, err)
+	}
+	if _, err := allocateTenant(a, "vtep-tenant-b", first); err == nil {
+		t.Fatal("cross-tenant reuse")
+	}
+	if _, err := allocateTenant(a, "vtep-tenant-a", 128); err == nil {
+		t.Fatal("reserved identity accepted")
+	}
+	restarted := testidentity.NewMockIdentityAllocator(nil)
+	if got, err := allocateTenant(restarted, "vtep-tenant-b", second); err != nil || got != second {
+		t.Fatal("restore", err)
 	}
 }

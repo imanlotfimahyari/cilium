@@ -41,7 +41,20 @@ SNAT for either backend placement. A remote backend returns traffic through
 that node before the reply goes back to the original peer. The router port
 reservation, capacity bound and upgrade steps are in [SUPPORT.md](SUPPORT.md).
 
-To distinguish tenants at pod ingress policy, assign user-reserved identities to
+To allocate node-local policy identities instead of consuming reserved IDs,
+use the following Helm mapping and match the label `vtep:tenant=vtep-tenant-a`
+for tenant A. Slot numbers must match on every node. This requires schema 11;
+see [SUPPORT.md](SUPPORT.md) for migration and pending validation.
+
+```yaml
+vtep:
+  experimentalReturnAffinity:
+    localTenants:
+      - "192.0.2.1=128=vtep-tenant-a"
+      - "192.0.2.2=129=vtep-tenant-b"
+```
+
+Alternatively, for the legacy mode only, assign user-reserved identities to
 the exact configured external peers. Example Helm values for two peers:
 
 ```yaml
