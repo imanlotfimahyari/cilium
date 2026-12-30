@@ -90,6 +90,17 @@ class HelmAffinityTests(unittest.TestCase):
             opts["serviceMapMax"] = size
             self.assertNotEqual(self.render(values, check=False).returncode, 0)
 
+    def test_preserve_router(self):
+        values = self.enabled()
+        opts = values["vtep"]["experimentalReturnAffinity"]
+        opts.update(preserveRouter="192.0.2.100")
+        self.assertIn("preserveRouter requires", self.render(values, check=False).stderr)
+        opts.update(preserveClientIP=True)
+        config = yaml.safe_load(self.render(values).stdout)["data"]
+        self.assertEqual(config["vtep-preserve-router"], "192.0.2.100")
+        opts.update(preserveRouter="2001:db8::1")
+        self.assertNotEqual(self.render(values, check=False).returncode, 0)
+
     def test_direct_udp(self):
         values = self.enabled()
         opts = values["vtep"]["experimentalReturnAffinity"]

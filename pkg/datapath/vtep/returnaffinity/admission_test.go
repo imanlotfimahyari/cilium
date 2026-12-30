@@ -237,3 +237,25 @@ func TestDirectUDPRequiresTenantAndPort(t *testing.T) {
 		t.Fatal("port changed relay permissions", got)
 	}
 }
+
+func TestPreserveRouter(t *testing.T) {
+	var c Controller
+	a := Peer{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}, PreserveRouter: [4]byte{192, 0, 2, 100}}
+	if c.ConfigurePeers([]Peer{a}) == nil {
+		t.Fatal("router without preservation")
+	}
+	a.ServiceFlags = PeerPreserve
+	b := a
+	b.Address[3]++
+	if err := c.ConfigurePeers([]Peer{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	b.PreserveRouter[3]++
+	if c.ConfigurePeers([]Peer{a, b}) == nil {
+		t.Fatal("different reservation owners")
+	}
+	b.PreserveRouter = b.Address
+	if c.ConfigurePeers([]Peer{b}) == nil {
+		t.Fatal("gateway cannot be ingress router")
+	}
+}

@@ -1364,6 +1364,9 @@ data:
   vtep-service-remote-udp: {{ .remoteUDP | quote }}
   vtep-service-udp-expiry: {{ .udpExpiry | quote }}
   vtep-tcp-fast-open: {{ .tcpFastOpen | quote }}
+  {{- with .preserveRouter }}
+  vtep-preserve-router: {{ . | quote }}
+  {{- end }}
   vtep-service-preserve-client-ip: {{ .preserveClientIP | quote }}
   vtep-service-udp: {{ .udp | quote }}
   vtep-service-map-max: {{ int .serviceMapMax | quote }}

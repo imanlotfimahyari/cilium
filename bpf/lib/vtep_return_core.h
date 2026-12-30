@@ -196,8 +196,37 @@ vtep_core_reply4(struct __ctx_buff *ctx, struct trace_ctx *trace)
 	if (service) {
 		const struct vtep_socket_peer *gateway = map_lookup_elem(&cilium_vtep_peers4, &peer);
 
-		if (!gateway || (gateway->service_identity & VTEP_PEER_PRESERVE))
+		if (!gateway)
 			return DROP_NAT_NO_MAPPING;
+		if (gateway->service_identity & VTEP_PEER_PRESERVE) {
+#if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && defined(IS_BPF_LXC)
+			__be32 ingress = vtep_preserve_router4();
+			const struct remote_endpoint_info *node;
+			struct iphdr ip;
+			__be16 port;
+			union macaddr source = CONFIG(interface_mac);
+
+			if (!ingress || ingress == CONFIG(router_ipv4).be32 ||
+			    ctx_load_bytes(ctx, ETH_HLEN, &ip, sizeof(ip)) < 0 ||
+			    ip.ihl != 5 || !vtep_client_prefix4(ip.daddr) ||
+			    ctx_load_bytes(ctx, ETH_HLEN + sizeof(ip) + 2, &port, sizeof(port)) < 0 ||
+			    !vtep_service_port4(port))
+				return DROP_NAT_NO_MAPPING;
+			node = lookup_ip4_remote_endpoint(ingress, 0);
+			if (!node || !identity_is_remote_node(node->sec_identity) ||
+			    !node->flag_has_tunnel_ep || node->flag_ipv6_tunnel_ep ||
+			    node->flag_skip_tunnel || !node->tunnel_endpoint.ip4.be32 ||
+			    map_lookup_elem(&cilium_vtep_peers4, &node->tunnel_endpoint.ip4.be32))
+				return DROP_NO_TUNNEL_ENDPOINT;
+			if (eth_store_saddr(ctx, source.addr, 0) < 0)
+				return DROP_WRITE_ERROR;
+			return __encap_and_redirect_with_nodeid(ctx, node, SECLABEL_IPV4,
+								node->sec_identity, node->sec_identity,
+								trace, bpf_htons(ETH_P_IP));
+#else
+			return DROP_NAT_NO_MAPPING;
+#endif
+		}
 	}
 	return vtep_core_forward_reply4(ctx, trace, service ? 0 : peer);
 }

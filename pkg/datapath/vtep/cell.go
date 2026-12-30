@@ -57,6 +57,14 @@ type vtepManagerParams struct {
 }
 
 func newVTEPManager(params vtepManagerParams) error {
+	var ingress [4]byte
+	if raw := params.Config.VTEPPreserveRouter; raw != "" {
+		ip, err := netip.ParseAddr(raw)
+		if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || !params.Config.VTEPServicePreserveClientIP {
+			return fmt.Errorf("vtep-preserve-router requires an ingress router IPv4 and client IP preservation")
+		}
+		ingress = ip.As4()
+	}
 	assignments := params.Config.VTEPServicePeerIdentities
 	local := len(params.Config.VTEPServiceLocalTenants) > 0
 	if local {
@@ -88,6 +96,7 @@ func newVTEPManager(params vtepManagerParams) error {
 	if params.Affinity != nil {
 		peers := make([]returnaffinity.Peer, len(validatedConfig.vtepEndpoints))
 		for i, p := range validatedConfig.vtepEndpoints {
+			peers[i].PreserveRouter = ingress
 			peers[i].DirectUDPPort = params.Config.VTEPDirectUDPPort
 			peers[i].RemoteUDP = params.Config.VTEPServiceRemoteUDP
 			if params.Config.VTEPServiceUDPExpiry {
@@ -250,6 +259,7 @@ type config struct {
 	VTEPServiceRemoteUDP        bool
 	VTEPServiceUDPExpiry        bool
 	VTEPTCPFastOpen             bool
+	VTEPPreserveRouter          string
 	VTEPServicePreserveClientIP bool
 	VTEPServiceUDP              bool
 	VTEPServiceMapMax           uint32
@@ -269,7 +279,8 @@ func (r config) Flags(flags *pflag.FlagSet) {
 	flags.Bool("vtep-service-remote-udp", false, "Relay UDP Services to remote backends with explicit tenant identities")
 	flags.Bool("vtep-service-udp-expiry", false, "Expire UDP reservations after five idle minutes and two minutes of quarantine")
 	flags.Bool("vtep-tcp-fast-open", false, "Allow cookie-bearing TCP Fast Open SYN data for IPv4 VTEP pods and Services")
-	flags.Bool("vtep-service-preserve-client-ip", false, "Preserve client IP for local IPv4 TCP Services; reserve translated port range")
+	flags.String("vtep-preserve-router", "", "Single ingress Cilium router IPv4 for remote TCP client preservation")
+	flags.Bool("vtep-service-preserve-client-ip", false, "Preserve client IP for IPv4 TCP Services; reserve translated port range")
 	flags.Bool("vtep-service-udp", false, "Allow local UDP Service backends")
 	flags.Bool("vtep-service-node-port", false, "Allow routable IPv4 NodePort frontends")
 	flags.Bool("vtep-service-cluster-ip", false, "Allow externally routable IPv4 ClusterIP frontends")

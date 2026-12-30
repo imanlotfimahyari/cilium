@@ -2853,8 +2853,10 @@ vtep:
     directUDPPort: 0
     # -- Assume bounded UDP response lifetime: 5 min idle + 2 min quarantine before reuse.
     udpExpiry: false
-    # -- Keep the original IPv4 client address for local TCP backends only.
+    # -- Keep the original client address for TCP. Local backends only unless preserveRouter is set.
     preserveClientIP: false
+    # -- Cilium router IPv4 of the sole ingress node. Required for remote TCP client preservation.
+    preserveRouter: ""
     # -- Experimental cookie-bearing Fast Open for direct IPv4 pod and Service TCP.
     tcpFastOpen: false
     # -- Permit routable IPv4 NodePort frontends with Cluster traffic policy.

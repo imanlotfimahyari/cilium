@@ -36,7 +36,10 @@
   {{- if and .Values.vtep.experimentalReturnAffinity.directUDPPort (or (not .Values.vtep.experimentalReturnAffinity.udp) (and (empty $reserved) (empty $local))) }}
     {{- fail "directUDPPort requires udp=true and explicit tenant assignments" }}
   {{- end }}
-  {{- range $k := list "vtep-direct-udp-port" "vtep-service-local-tenants" "vtep-service-remote-udp" "vtep-service-udp-expiry" "vtep-tcp-fast-open" "vtep-service-preserve-client-ip" "vtep-service-udp" "vtep-service-map-max" "vtep-service-node-port" "vtep-service-cluster-ip" "vtep-draining-peers" }}
+  {{- if and .Values.vtep.experimentalReturnAffinity.preserveRouter (not .Values.vtep.experimentalReturnAffinity.preserveClientIP) }}
+    {{- fail "preserveRouter requires preserveClientIP=true" }}
+  {{- end }}
+  {{- range $k := list "vtep-preserve-router" "vtep-direct-udp-port" "vtep-service-local-tenants" "vtep-service-remote-udp" "vtep-service-udp-expiry" "vtep-tcp-fast-open" "vtep-service-preserve-client-ip" "vtep-service-udp" "vtep-service-map-max" "vtep-service-node-port" "vtep-service-cluster-ip" "vtep-draining-peers" }}
     {{- if hasKey $.Values.extraConfig $k }}
       {{- fail (printf "configure %s via vtep.experimentalReturnAffinity" $k) }}
     {{- end }}

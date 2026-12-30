@@ -43,7 +43,7 @@ reservation, capacity bound and upgrade steps are in [SUPPORT.md](SUPPORT.md).
 
 To allocate node-local policy identities instead of consuming reserved IDs,
 use the following Helm mapping and match the label `vtep:tenant=vtep-tenant-a`
-for tenant A. Slot numbers must match on every node. This revision uses schema 12;
+for tenant A. Slot numbers must match on every node. This revision uses schema 13;
 see [SUPPORT.md](SUPPORT.md) for migration and pending validation.
 
 ```yaml
@@ -73,7 +73,7 @@ ingress:
 ```
 
 Keep the mappings consistent on all participating nodes. The backend
-application sees the ingress router IP by default. Local-only TCP deployments can opt into `preserveClientIP` (see SUPPORT.md for port restrictions).
+application sees the ingress router IP by default. TCP deployments can opt into `preserveClientIP` with `preserveRouter` for remote backends (see SUPPORT.md for port restrictions).
 
 Use the exact kernel requirements in [SUPPORT.md](SUPPORT.md). The named AL2023
 build has isolated VM evidence; a chart render or that VM run does not establish

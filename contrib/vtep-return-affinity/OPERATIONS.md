@@ -52,7 +52,7 @@ The diagnostic does not itself add packet-path counters or change schemas.
 
 ## Map review
 
-Schema 12 has 18 BPF maps plus one schema marker. All bounded transient ownership/proof maps are
+Schema 13 has 18 BPF maps plus one schema marker. All bounded transient ownership/proof maps are
 non-evicting hashes. Full capacity rejects new work; it must not retarget or
 evict surviving authority. These entry limits are not total kernel memory bounds.
 
@@ -66,7 +66,7 @@ evict surviving authority. These entry limits are not total kernel memory bounds
 | cilium_vtep_peers4 | 64 | Exact peer configuration; capacity is not a tested scalability claim |
 | cilium_vtep_svc_fwd4 | 4,096 default | Exact peer, protocol and frontend request to translated port; UDP retained until drain unless bounded expiry is enabled; new admissions fail on pressure |
 | cilium_vtep_svc_rev4 | Same as forward | Retains reverse reservations; pending and confirmed close deadlines, no established idle eviction |
-| cilium_vtep_svc_ids | 64 | Relay slot to local or reserved policy identity and permissions; compare against journal on restart |
+| cilium_vtep_svc_ids | 65 | Slot zero holds the optional ingress router.  Relay slot to local or reserved policy identity and permissions; compare against journal on restart |
 | vtep_tw_owners | 4,096 | Exact TIME-WAIT incarnation; failed transfer leaves replies without authority |
 | tw_reply_scope | One slot per CPU | Nested ACK scope, not connection capacity |
 | tw_output_packet | 4,096 | Exact constructed skb association; failed insertion rejects that handoff |

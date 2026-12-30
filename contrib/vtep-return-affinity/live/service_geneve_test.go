@@ -56,6 +56,11 @@ func serviceCases(t *testing.T, geneve, remote bool) {
 		})
 	}
 	if remote {
+		for _, cookies := range []bool{false, true} {
+			t.Run("remote-preserved-client", func(t *testing.T) {
+				remoteService(t, geneve, cookies, serviceFrontend{"Preserve", 1<<5 | 1<<6, 1 << 12})
+			})
+		}
 		for _, udp := range []serviceFrontend{
 			{"LoadBalancer", 1<<5 | 1<<6, 1 << 11},
 			{"NodePort", 1<<1 | 1<<6, 1<<9 | 1<<11 | 1<<15},
@@ -142,6 +147,13 @@ func remoteService(t *testing.T, geneve, cookies bool, frontend serviceFrontend)
 	ingressOverlay := attachServiceOverlay(t, entry, router, geneve)
 	backendOverlay := attachServiceOverlay(t, backend, backendRouter, geneve)
 	registerServicePod(t, backend, backendOverlay)
+	if frontend.name == "Preserve" {
+		for _, coll := range []*ebpf.Collection{ingressOverlay, backendOverlay} {
+			if err := coll.Maps["cilium_vtep_svc_ids"].Update(uint32(0), [2]uint32{wireIP(net.IP(router.AsSlice())), 0}, ebpf.UpdateNoExist); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	backendIP := netip.MustParseAddr(backend.pod.ip.String())
 	putServiceIPCache(t, ingressOverlay, backendIP, backendPeer, 1234)
 	putServiceIPCache(t, backendOverlay, router, entryPeer, 6)

@@ -113,6 +113,9 @@ func (c *Controller) restorePeer(i int, got [8]byte) ([8]byte, error) {
 // Validate every pin before recording intent or updating any gateway.
 func (c *Controller) restoreAdmission() error {
 	ids := make(map[uint32][2]uint32)
+	if router := c.peers[0].PreserveRouter; router != [4]byte{} {
+		ids[0] = [2]uint32{binary.NativeEndian.Uint32(router[:]), 0}
+	}
 	for _, peer := range c.peers {
 		if peer.ServiceIdentity != 0 {
 			ids[uint32(peer.ServiceIdentity)] = peer.servicePermissions()
@@ -264,6 +267,10 @@ func (c *Controller) ConfigurePeers(peers []Peer) error {
 	peers = slices.Clone(peers)
 	slices.SortFunc(peers, func(a, b Peer) int { return bytes.Compare(a.Address[:], b.Address[:]) })
 	for i, p := range peers {
+		if p.PreserveRouter != peers[0].PreserveRouter || (p.PreserveRouter != [4]byte{} &&
+			(p.PreserveRouter == p.Address || p.ServiceFlags&PeerPreserve == 0)) {
+			return fmt.Errorf("inconsistent VTEP preservation router")
+		}
 		if p.LocalPolicyID != 0 {
 			return fmt.Errorf("policy IDs must be allocated, not configured")
 		}
@@ -463,6 +470,11 @@ func (c *Controller) InitializeRuntime(spec *ebpf.CollectionSpec) (err error) {
 		c.bundle, err = PinSocketBundle(filepath.Join(c.cfg.Pins, "maps"), SocketCapacity, coll.Maps)
 		if err != nil {
 			return err
+		}
+		if router := c.peers[0].PreserveRouter; router != [4]byte{} {
+			if err := c.bundle.maps[ServiceIdentityMap].Update(uint32(0), [2]uint32{binary.NativeEndian.Uint32(router[:]), 0}, ebpf.UpdateNoExist); err != nil {
+				return err
+			}
 		}
 		for _, p := range c.peers {
 			value := c.peerValue(p)

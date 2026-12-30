@@ -11,7 +11,7 @@ only their named checkpoints.
 Integration snapshot: upstream `a6620aa8fede33c2e245ab3d35f39b992047518a`,
 29 December 2026, on `experimental/vtep-return-affinity-lab-v29`.
 Earlier Geneve packet evidence is from isolated Debian and AL2023 VM fixtures.
-Schema 12 records the expected backend acknowledgment as well as local tenant policy IDs. Re-run all packet cases
+Schema 13 reserves an ingress-router slot for remote TCP client preservation. Re-run all packet cases
 before using this revision; prior results are not validation of the new paths.
 This is an experimental, default-off personal-fork feature.
 
@@ -56,7 +56,7 @@ respective checkpoints.
 | Selection | Newly created eligible synchronous CNI endpoints; recreate existing pods to opt in; install hooks before listening |
 | Peers | Exact configured outer IP/tunnel MAC pairs; client ranges separate from node/pod/Service ranges; underlay must enforce trusted origins |
 | Configuration lifecycle | Startup-only flag; explicit agent rollout; peer admission can pause live via the agent shell or on restart via Helm; identity and address remain frozen; same-gateway MAC rotation requires both holds; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
-| State compatibility | Canonical map schema 12 and journal format 2. Drain and disable schema 11 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
+| State compatibility | Canonical map schema 13 and journal format 2. Drain and disable schema 12 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
 
 Exact peer matching relies on trusted underlay origins. Configure underlay
 source enforcement for the admitted external endpoints and cluster node peers.
@@ -124,7 +124,8 @@ Only apply them with the patched agent and existing prerequisites above.
 | `serviceMapMax` | 4096 | 256–65536 entries in **each** non-evicting Service map. Resize only after draining and disabling with the old configuration. The schema records the size and restore checks both maps. |
 | `drainingPeers` | [] | List of exact configured peers. Roll the agent to stop new Service reservations and direct inbound SYN admissions. Existing bindings still forward. Remove from this list and restart to release the configuration hold. Manual holds are independent. |
 | `tcpFastOpen` | false | Experimental cookie-bearing Fast Open on direct IPv4 pod and Service TCP. Requires a TFO-enabled listener and kernel. |
-| `preserveClientIP` | false | TCP only. Translate the client port but retain its IPv4 address. Requires local backends only; a remote selection is rejected without retry. |
+| `preserveClientIP` | false | TCP only. Translate the client port but retain its IPv4 address. Local backends only unless preserveRouter is configured. |
+| `preserveRouter` | empty | One ingress node’s Cilium router IPv4 (not its tunnel or node IP). Requires preserveClientIP. |
 | `localTenants` | [] | Allocate local policy IDs for exact peer assignments. Mutually exclusive with reserved assignments. |
 | `remoteUDP` | false | Requires `udp=true` and explicit tenant mappings on all nodes. No fallback to a local backend. |
 | `directUDPPort` | 0 | Dedicated local pod server port (1–65535). Requires `udp=true` and explicit tenant mappings. |
@@ -257,6 +258,16 @@ configured VTEP prefixes. Direct peer TCP sources must avoid ports 10000–19999
 The client port still changes. Test policy and application attribution before use.
 The switch affects all participating gateways; drain before changing it.
 
+For remote backends, set `preserveRouter` identically on every node. Route
+all external Service TCP requests to that single ingress node. Only it can
+allocate client-port translations. The backend checks the ingress router's
+IP cache tunnel endpoint, peer, relay slot and client prefix before policy.
+Replies with Service socket ownership go to that router; only the verified
+backend node and a matching translation can restore the frontend. The router
+must be outside the client ranges. Do not mix versions, change the router
+during active traffic or use multiple ingress nodes. This is not failover.
+VXLAN and Geneve packet fixtures are present; privileged execution is pending.
+
 For TCP, an unanswered SYN or SYN-ACK expires after 120 seconds of quiet.
 For an ordinary handshake or Fast Open fallback, the client must send
 the expected sequence **and** acknowledge the first observed backend SYN-ACK
@@ -319,7 +330,7 @@ saved SYN metadata, policy, and restart on Netkit are unverified. Do not treat t
 
 | Area | Limit |
 | --- | --- |
-| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, original client IP at remote backends, general NAT, remote direct-pod UDP affinity, SCTP and DSR |
+| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, multi-ingress client IP preservation, general NAT, remote direct-pod UDP affinity, SCTP and DSR |
 | Network integrations | Netkit L3, endpoint routes, IPv6, IPsec/WireGuard, proxies/ztunnel, ClusterMesh Service relays and peer failover |
 | TCP paths | Native/ordinary-cluster SYN-cookie handshakes, native SYN payloads, cookieless TFO and general socketless data/reset replies |
 | Packet forms/buffering | IP options/fragments and arbitrary neighbor buffering/cloning/offload combinations outside the reviewed proof path |

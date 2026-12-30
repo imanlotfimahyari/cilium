@@ -63,6 +63,23 @@ static __always_inline __u32 vtep_service_peer_identity4(const struct vtep_socke
 	return id ? id : WORLD_ID;
 }
 
+/* Slot zero is never a tenant. One ingress router owns the translated
+ * port space for preserved clients on the whole deployment. */
+static __always_inline __be32 vtep_preserve_router4(void)
+{
+	__u32 zero = 0;
+	const struct vtep_tenant4 *cfg = map_lookup_elem(&cilium_vtep_svc_ids, &zero);
+
+	return cfg && !cfg->permissions ? (__be32)cfg->policy_id : 0;
+}
+
+static __always_inline bool vtep_client_prefix4(__be32 addr)
+{
+	struct vtep_key prefix = { .vtep_ip = addr & CONFIG(vtep_mask) };
+
+	return addr && map_lookup_elem(&cilium_vtep_map, &prefix);
+}
+
 /* Only explicitly assigned tenants may relay UDP. Both nodes check
  * the pinned permission independently, never a flag from the packet.
  */
@@ -110,6 +127,13 @@ vtep_vxlan_relay4(struct __ctx_buff *ctx, const struct iphdr *ip4)
 	    ip4->saddr == CONFIG(router_ipv4).be32)
 		return CTX_ACT_OK;
 	info = lookup_ip4_remote_endpoint(ip4->saddr, 0);
+	if (ip4->protocol == IPPROTO_TCP && (!info || identity_is_world(info->sec_identity)) &&
+	    vtep_client_prefix4(ip4->saddr) && !vtep_service_external_peer4(ctx, WORLD_ID)) {
+		__be32 router = vtep_preserve_router4();
+
+		if (router && router != CONFIG(router_ipv4).be32)
+			info = lookup_ip4_remote_endpoint(router, 0);
+	}
 	if (!info || !identity_is_remote_node(info->sec_identity) || !info->flag_has_tunnel_ep)
 		return CTX_ACT_OK;
 	if (ctx_load_bytes(ctx, ETH_HLEN + ipv4_hdrlen(ip4), &port, sizeof(port)) < 0)
@@ -204,6 +228,7 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 	struct { __be16 source, dest; } ports;
 	__be32 peer;
 	bool local;
+	__be32 ingress_router = 0;
 
 	bool local_marker = ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_LOCAL_DELIVERY;
 	bool preserved = local_marker && ip4->saddr != CONFIG(router_ipv4).be32;
@@ -228,7 +253,13 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 			     vtep_service_port4(ports.source)))
 				return DROP_INVALID;
 		}
-		return CTX_ACT_OK;
+		if (!from_tunnel || *identity != WORLD_ID || ip4->protocol != IPPROTO_TCP ||
+		    (info && !identity_is_world(info->sec_identity)) ||
+		    !vtep_client_prefix4(ip4->saddr) || vtep_service_external_peer4(ctx, *identity))
+			return CTX_ACT_OK;
+		ingress_router = vtep_preserve_router4();
+		if (!ingress_router || ingress_router == CONFIG(router_ipv4).be32)
+			return CTX_ACT_OK;
 	}
 
 	if (ctx_load_bytes(ctx, ETH_HLEN + ipv4_hdrlen(ip4), &ports, sizeof(ports)) < 0)
@@ -247,10 +278,14 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 
 	if (!local) {
 		if (map_lookup_elem(&cilium_vtep_peers4, &peer) ||
-		    !vtep_service_relay4(ctx, ip4->saddr, peer, identity, external_peer))
+		    !vtep_service_relay4(ctx, ingress_router ? ingress_router : ip4->saddr,
+					 peer, identity, external_peer))
+			return DROP_INVALID_IDENTITY;
+		external = map_lookup_elem(&cilium_vtep_peers4, external_peer);
+		if (!external || (ip4->protocol == IPPROTO_TCP &&
+		    !!ingress_router != !!(external->service_identity & VTEP_PEER_PRESERVE)))
 			return DROP_INVALID_IDENTITY;
 		if (ip4->protocol == IPPROTO_UDP) {
-			external = map_lookup_elem(&cilium_vtep_peers4, external_peer);
 			if (!external || !vtep_remote_udp4(external))
 				return DROP_INVALID_IDENTITY;
 		}

@@ -73,7 +73,7 @@ struct vtep_tenant4 {
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 64);
+	__uint(max_entries, 65); /* 64 tenants plus reserved ingress-router slot */
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, __u32);
 	__type(value, struct vtep_tenant4);
