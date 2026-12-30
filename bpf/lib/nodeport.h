@@ -2665,6 +2665,48 @@ static __always_inline int nodeport_lb4(struct __ctx_buff *ctx,
 					fraginfo, l4_off, src_sec_identity,
 					punt_to_stack, ext_err);
 
+#if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && defined(IS_BPF_OVERLAY)
+	/* A Service lookup always wins. Direct UDP is confined to a dedicated
+	 * server port on a local pod. Reuse the paired Service reservations
+	 * with an unchanged destination instead of guessing the return peer.
+	 */
+	if (tuple.nexthdr == IPPROTO_UDP && vtep_service_enabled4()) {
+		__be32 peer = vtep_service_external_peer4(ctx, src_sec_identity);
+		const struct vtep_socket_peer *gateway;
+		const struct vtep_tenant4 *tenant;
+		__u32 slot;
+
+		if (!peer)
+			goto skip_service_lookup;
+		gateway = map_lookup_elem(&cilium_vtep_peers4, &peer);
+		if (!gateway)
+			return DROP_NO_TUNNEL_ENDPOINT;
+		if (!(gateway->service_identity & VTEP_PEER_UDP))
+			goto skip_service_lookup;
+		slot = vtep_service_peer_identity4(gateway);
+		if (slot == WORLD_ID)
+			goto skip_service_lookup;
+		tenant = map_lookup_elem(&cilium_vtep_svc_ids, &slot);
+		if (!tenant || !(tenant->permissions & 1))
+			return DROP_INVALID_IDENTITY;
+		if (tuple.sport && (tenant->permissions >> 16) == bpf_ntohs(tuple.sport)) {
+			struct vtep_key prefix = { .vtep_ip = tuple.saddr & CONFIG(vtep_mask) };
+			struct vtep_service_request4 request = {
+				.peer = peer, .client = tuple.saddr, .client_port = tuple.dport,
+				.vip = tuple.daddr, .vip_port = tuple.sport,
+				.backend = tuple.daddr, .backend_port = tuple.sport,
+				.protocol = IPPROTO_UDP,
+			};
+			int len = bpf_ntohs(ip4->tot_len) - (int)sizeof(*ip4);
+
+			if (ip4->ihl != 5 || ipfrag_is_fragment(fraginfo) || !tuple.dport ||
+			    !map_lookup_elem(&cilium_vtep_map, &prefix))
+				return DROP_INVALID;
+			return nodeport_vtep_service4(ctx, &request, l4_off, len, true);
+		}
+	}
+#endif
+
 skip_service_lookup:
 	if (CONFIG(enable_nat_46x64_gateway) &&
 	    ip4->daddr != CONFIG(ipv4_direct_routing).be32)

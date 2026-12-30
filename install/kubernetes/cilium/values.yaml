@@ -2849,6 +2849,8 @@ vtep:
     localTenants: []
     # -- Relay to remote backends. Requires udp and explicit tenant mappings.
     remoteUDP: false
+    # -- Dedicated UDP server port on local pods; requires udp and exact tenant mappings. Zero disables.
+    directUDPPort: 0
     # -- Assume bounded UDP response lifetime: 5 min idle + 2 min quarantine before reuse.
     udpExpiry: false
     # -- Keep the original IPv4 client address for local TCP backends only.

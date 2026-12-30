@@ -1360,6 +1360,7 @@ data:
   {{- with .localTenants }}
   vtep-service-local-tenants: {{ join "," . | quote }}
   {{- end }}
+  vtep-direct-udp-port: {{ int .directUDPPort | quote }}
   vtep-service-remote-udp: {{ .remoteUDP | quote }}
   vtep-service-udp-expiry: {{ .udpExpiry | quote }}
   vtep-tcp-fast-open: {{ .tcpFastOpen | quote }}

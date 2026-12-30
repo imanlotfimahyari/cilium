@@ -218,3 +218,22 @@ func TestLocalTenantJournal(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+func TestDirectUDPRequiresTenantAndPort(t *testing.T) {
+	p := Peer{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}, DirectUDPPort: 65535}
+	var c Controller
+	if c.ConfigurePeers([]Peer{p}) == nil {
+		t.Fatal("port alone enabled UDP")
+	}
+	p.ServiceFlags = PeerUDP
+	if c.ConfigurePeers([]Peer{p}) == nil {
+		t.Fatal("missing tenant accepted")
+	}
+	p.ServiceIdentity = 128
+	if err := c.ConfigurePeers([]Peer{p}); err != nil {
+		t.Fatal(err)
+	}
+	if got := p.servicePermissions(); got != [2]uint32{128, 0xffff0001} {
+		t.Fatal("port changed relay permissions", got)
+	}
+}

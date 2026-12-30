@@ -66,8 +66,8 @@ func newVTEPManager(params vtepManagerParams) error {
 		assignments = params.Config.VTEPServiceLocalTenants
 		identity.RegisterLocalLabelSource("vtep")
 	}
-	if params.Config.VTEPServiceRemoteUDP && (!params.Config.VTEPServiceUDP || len(assignments) == 0) {
-		return fmt.Errorf("vtep-service-remote-udp requires UDP and explicit tenant identities")
+	if (params.Config.VTEPServiceRemoteUDP || params.Config.VTEPDirectUDPPort != 0) && (!params.Config.VTEPServiceUDP || len(assignments) == 0) {
+		return fmt.Errorf("remote or direct UDP requires UDP and explicit tenant identities")
 	}
 	if params.Config.VTEPServiceUDPExpiry && !params.Config.VTEPServiceUDP {
 		return fmt.Errorf("vtep-service-udp-expiry requires vtep-service-udp")
@@ -88,6 +88,7 @@ func newVTEPManager(params vtepManagerParams) error {
 	if params.Affinity != nil {
 		peers := make([]returnaffinity.Peer, len(validatedConfig.vtepEndpoints))
 		for i, p := range validatedConfig.vtepEndpoints {
+			peers[i].DirectUDPPort = params.Config.VTEPDirectUDPPort
 			peers[i].RemoteUDP = params.Config.VTEPServiceRemoteUDP
 			if params.Config.VTEPServiceUDPExpiry {
 				peers[i].ServiceFlags |= returnaffinity.PeerUDPExpiry
@@ -245,6 +246,7 @@ type config struct {
 	VTEPMAC                     []string
 	VTEPServiceLocalTenants     []string
 	VTEPServicePeerIdentities   []string
+	VTEPDirectUDPPort           uint16
 	VTEPServiceRemoteUDP        bool
 	VTEPServiceUDPExpiry        bool
 	VTEPTCPFastOpen             bool
@@ -263,6 +265,7 @@ func (r config) Flags(flags *pflag.FlagSet) {
 	flags.StringSlice("vtep-mac", r.VTEPMAC, "List of VTEP MAC addresses for forwarding traffic outside the cluster")
 	flags.Uint32("vtep-service-map-max", r.VTEPServiceMapMax, "VTEP Service binding capacity per ingress node")
 	flags.StringSlice("vtep-draining-peers", r.VTEPDrainingPeers, "Exact VTEPs refusing new connections")
+	flags.Uint16("vtep-direct-udp-port", 0, "Dedicated local pod UDP server port for VTEP affinity (zero disables)")
 	flags.Bool("vtep-service-remote-udp", false, "Relay UDP Services to remote backends with explicit tenant identities")
 	flags.Bool("vtep-service-udp-expiry", false, "Expire UDP reservations after five idle minutes and two minutes of quarantine")
 	flags.Bool("vtep-tcp-fast-open", false, "Allow cookie-bearing TCP Fast Open SYN data for IPv4 VTEP pods and Services")

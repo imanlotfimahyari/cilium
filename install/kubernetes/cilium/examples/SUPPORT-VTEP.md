@@ -25,6 +25,7 @@ This is an experimental, default-off personal-fork feature.
 | Geneve to a TCP LoadBalancer VIP with a remote backend | The ingress node relays the translated traffic with verified external-peer metadata. The backend replies through the same ingress node | Two-node Linux Geneve fixture with real tunnel packets and Cilium endpoint policy |
 | VXLAN to an IPv4/TCP LoadBalancer VIP | Local reverse NAT or remote relay via the ingress node; SNAT and Cluster traffic policy required | Implemented, privileged local and remote tests pending |
 | Routable NodePort and ClusterIP | Separate opt-ins; IPv4 TCP, Cluster traffic policy and normal routability checks only | Synthetic frontend fixtures added; real reconciler, policy and network tests pending |
+| Direct IPv4 UDP to local pods | One opt-in server port, exact tenant assignments and router SNAT | Two-peer VXLAN/Geneve fixture added; live validation pending |
 | Local and remote IPv4 UDP LoadBalancer, NodePort and routable ClusterIP | Opt-in with protocol-specific forward keys, exclusive router ports, policy and local reply CT validation; remote replies require trusted backend node and IP cache identity | Two-peer VXLAN and Geneve tests added, kernel runs pending |
 | Service SYN cookies | Exact peer and Service origin checked at issuance, ACK, child and reply on both overlays | Forced-cookie tests added, kernel and restart runs pending |
 | Service tenant ingress policy | Optional node-local or user-reserved Cilium policy identity per exact peer, applied after local binding or remote relay verification | Isolated packet fixtures cover overlapping client tuples and per-tenant policy denial. Kubernetes policy selector deployment is pending |
@@ -87,7 +88,7 @@ tenant identity. A policy selects the identity using `reserved:vtep-tenant-*`
 labels. Tenant labels need unique numeric IDs from 128 through 255.
 The backend derives the identity from the peer mapping after validating the
 local binding or the remote relay. Tenant IDs are rejected on ingress tunnel
-VNIs. Direct-pod traffic retains its existing policy identity. After draining
+VNIs. Direct TCP and UDP outside the selected port retain their existing policy identity. After draining
 the old runtime, remove these tenants from `fixed-identity-mapping` and append
 each existing label to its peer assignment. Conflicting legacy IDs and labels
 abort startup. This legacy mode uses the reserved identity registry. Neither mode
@@ -126,6 +127,7 @@ Only apply them with the patched agent and existing prerequisites above.
 | `preserveClientIP` | false | TCP only. Translate the client port but retain its IPv4 address. Requires local backends only; a remote selection is rejected without retry. |
 | `localTenants` | [] | Allocate local policy IDs for exact peer assignments. Mutually exclusive with reserved assignments. |
 | `remoteUDP` | false | Requires `udp=true` and explicit tenant mappings on all nodes. No fallback to a local backend. |
+| `directUDPPort` | 0 | Dedicated local pod server port (1–65535). Requires `udp=true` and explicit tenant mappings. |
 | `udpExpiry` | false | Optional bounded UDP idle reclamation; see delayed reply restrictions below. |
 | `udp` | false | IPv4 UDP Services with local backends by default. NodePort and ClusterIP also require their frontend switches. Reserve UDP ports 10000–19999 on the router as well. |
 | `nodePort` | false | Allow routable NodePort entries in the Cilium LB map. Does not advertise node addresses. |
@@ -159,6 +161,19 @@ The remote path trusts backend nodes: it cannot prove the identity of an
 individual UDP socket. Local replies additionally require a CT reply verdict.
 Do not enable on a mixed-version cluster or with untrusted nodes.
 Stop senders and drain delayed datagrams before resetting state.
+
+### Direct UDP
+
+Enable only for a dedicated UDP server port across **all local pods** on
+participating nodes. Traffic must reach the node hosting the pod. Normal
+Service lookup takes precedence. For a trusted external peer and the selected
+port, require a configured client prefix and a local non-host endpoint.
+Use tenant ingress policy to restrict workloads. Do not share that port
+with pod-initiated outbound UDP or rely on transparent client addressing.
+The backend sees the router IP and a translated port. The reply returns
+through the exact reservation, subject to the same capacity and idle lifetime
+rules as UDP Services. Other ports retain ordinary routing.
+Drain and disable before changing the port.
 
 ### Live gateway admission
 
@@ -300,7 +315,7 @@ saved SYN metadata, policy, and restart on Netkit are unverified. Do not treat t
 
 | Area | Limit |
 | --- | --- |
-| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, original client IP at remote backends, general NAT, direct-pod UDP affinity, SCTP and DSR |
+| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, original client IP at remote backends, general NAT, remote direct-pod UDP affinity, SCTP and DSR |
 | Network integrations | Netkit L3, endpoint routes, IPv6, IPsec/WireGuard, proxies/ztunnel, ClusterMesh Service relays and peer failover |
 | TCP paths | Native/ordinary-cluster SYN-cookie handshakes, native SYN payloads, cookieless TFO and general socketless data/reset replies |
 | Packet forms/buffering | IP options/fragments and arbitrary neighbor buffering/cloning/offload combinations outside the reviewed proof path |

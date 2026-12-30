@@ -267,11 +267,11 @@ func (c *Controller) ConfigurePeers(peers []Peer) error {
 		if p.LocalPolicyID != 0 {
 			return fmt.Errorf("policy IDs must be allocated, not configured")
 		}
-		if p.RemoteUDP && (p.ServiceFlags&PeerUDP == 0 || p.ServiceIdentity < 128) {
-			return fmt.Errorf("remote UDP requires UDP and a tenant identity")
+		if (p.RemoteUDP || p.DirectUDPPort != 0) && (p.ServiceFlags&PeerUDP == 0 || p.ServiceIdentity < 128) {
+			return fmt.Errorf("remote or direct UDP requires UDP and a tenant identity")
 		}
-		if p.RemoteUDP != peers[0].RemoteUDP {
-			return fmt.Errorf("inconsistent remote UDP permissions")
+		if p.RemoteUDP != peers[0].RemoteUDP || p.DirectUDPPort != peers[0].DirectUDPPort {
+			return fmt.Errorf("inconsistent UDP permissions")
 		}
 		if p.ServiceIdentity > 255 || p.ServiceFlags & ^(PeerNodePort|PeerClusterIP|PeerUDP|PeerPreserve|PeerTFO|PeerUDPExpiry) != 0 || (p.ServiceFlags&PeerUDPExpiry != 0 && p.ServiceFlags&PeerUDP == 0) || p.Address == [4]byte{} || p.MAC == [6]byte{} || p.MAC[0]&1 != 0 ||
 			(i > 0 && p.Address == peers[i-1].Address) {
@@ -827,7 +827,7 @@ func (p Peer) servicePermissions() [2]uint32 {
 	if policy == 0 {
 		policy = uint32(p.ServiceIdentity)
 	}
-	flags := uint32(1)
+	flags := uint32(1) | uint32(p.DirectUDPPort)<<16
 	if p.RemoteUDP {
 		flags |= 2
 	}

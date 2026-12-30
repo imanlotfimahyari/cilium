@@ -48,6 +48,9 @@ func serviceCases(t *testing.T, geneve, remote bool) {
 		for _, udp := range []serviceFrontend{{"NodePort", 1<<1 | 1<<6, 1<<9 | 1<<11 | 1<<15}, {"ClusterIP", 1 << 6, 1<<10 | 1<<11 | 1<<15}} {
 			t.Run("UDP-"+udp.name, func(t *testing.T) { localService(t, geneve, false, udp) })
 		}
+		t.Run("UDP-direct", func(t *testing.T) {
+			localService(t, geneve, false, serviceFrontend{"DirectUDP", 0, 1<<11 | 1<<15})
+		})
 		t.Run("UDP-local", func(t *testing.T) {
 			localService(t, geneve, false, serviceFrontend{"UDP", 1<<5 | 1<<6, 1 << 11})
 		})
@@ -113,7 +116,11 @@ func localService(t *testing.T, geneve, cookies bool, frontend serviceFrontend) 
 	if frontend.permission&(1<<11) != 0 {
 		proto = u8proto.UDP
 	}
-	putService(t, proto, frontend.flags, overlay, vip, 8443, [4]byte(f.pod.ip.To4()))
+	if frontend.name == "DirectUDP" {
+		vip = netip.MustParseAddr(f.pod.ip.String())
+	} else {
+		putService(t, proto, frontend.flags, overlay, vip, 8443, [4]byte(f.pod.ip.To4()))
+	}
 	registerServicePod(t, f, overlay)
 	exerciseService(t, cookies, frontend, f, f, overlay, overlay, router, vip)
 }
@@ -177,6 +184,9 @@ func checkServicePeers(t *testing.T, frontend serviceFrontend, entry, backend *h
 ) {
 	t.Helper()
 	for i, ns := range entry.peerNS {
+		if frontend.name == "DirectUDP" {
+			break
+		} // fixture already routes the pod
 		if err := ns.Do(func() error {
 			link := entry.peerVTEP[i]
 			if err := netlink.RouteAdd(&netlink.Route{LinkIndex: link.Attrs().Index,
@@ -203,7 +213,12 @@ func checkServicePeers(t *testing.T, frontend serviceFrontend, entry, backend *h
 		servicePolicy[0].Identity = 0x1000011
 		servicePolicy[1].Identity = 0x1000012
 	}
+	port := 8443
 	permissions := uint32(1)
+	if frontend.name == "DirectUDP" {
+		port = 8080
+		permissions |= uint32(port) << 16
+	}
 	if entry != backend && frontend.permission&(1<<11) != 0 {
 		permissions = 3
 	}
@@ -229,7 +244,7 @@ func checkServicePeers(t *testing.T, frontend serviceFrontend, entry, backend *h
 		}
 	}
 	if frontend.permission&(1<<11) != 0 {
-		checkServiceUDP(t, entry, backend, entryOverlay, backendOverlay, router, vip)
+		checkServiceUDP(t, entry, backend, entryOverlay, backendOverlay, router, vip, port)
 		return
 	}
 	if frontend.name == "FastOpen" {
@@ -575,7 +590,7 @@ func putService(t *testing.T, proto u8proto.U8proto, lbFlags uint8, overlay *ebp
 
 // Both network namespaces send from the same IP:port. A connected UDP
 // socket also rejects a reply whose source has not been restored to the VIP.
-func checkServiceUDP(t *testing.T, f, backend *handoffFixture, overlay, backendOverlay *ebpf.Collection, router, vip netip.Addr) {
+func checkServiceUDP(t *testing.T, f, backend *handoffFixture, overlay, backendOverlay *ebpf.Collection, router, vip netip.Addr, destinationPort int) {
 	t.Helper()
 	var server *net.UDPConn
 	if err := backend.podNS.Do(func() error {
@@ -590,7 +605,7 @@ func checkServiceUDP(t *testing.T, f, backend *handoffFixture, overlay, backendO
 		var client *net.UDPConn
 		if err := f.peerNS[i].Do(func() error {
 			var err error
-			client, err = net.DialUDP("udp4", &net.UDPAddr{IP: net.ParseIP("203.0.113.9"), Port: port}, &net.UDPAddr{IP: vip.AsSlice(), Port: 8443})
+			client, err = net.DialUDP("udp4", &net.UDPAddr{IP: net.ParseIP("203.0.113.9"), Port: port}, &net.UDPAddr{IP: vip.AsSlice(), Port: destinationPort})
 			return err
 		}); err != nil {
 			t.Fatal(err)

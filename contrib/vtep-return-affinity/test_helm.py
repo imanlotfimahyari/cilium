@@ -90,6 +90,18 @@ class HelmAffinityTests(unittest.TestCase):
             opts["serviceMapMax"] = size
             self.assertNotEqual(self.render(values, check=False).returncode, 0)
 
+    def test_direct_udp(self):
+        values = self.enabled()
+        opts = values["vtep"]["experimentalReturnAffinity"]
+        opts.update(udp=True, directUDPPort=8080)
+        self.assertIn("directUDPPort requires", self.render(values, check=False).stderr)
+        opts.update(localTenants=["192.0.2.1=128=vtep-tenant-a","192.0.2.2=129=vtep-tenant-b"])
+        config = yaml.safe_load(self.render(values).stdout)["data"]
+        self.assertEqual(config["vtep-direct-udp-port"], "8080")
+        self.assertEqual(config["vtep-service-remote-udp"], "false")
+        opts.update(directUDPPort=65536)
+        self.assertNotEqual(self.render(values, check=False).returncode, 0)
+
     def test_local_tenants(self):
         values = self.enabled()
         slots = ["192.0.2.1=128=vtep-tenant-a", "192.0.2.2=129=vtep-tenant-b"]
