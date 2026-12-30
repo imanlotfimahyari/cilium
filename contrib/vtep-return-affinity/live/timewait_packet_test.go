@@ -76,8 +76,7 @@ func attachTIMEWAITPackets(t *testing.T, f *handoffFixture) *ebpf.Collection {
 		return coll
 	}
 	if err := f.router.Do(func() error {
-		l, err := link.AttachTCX(link.TCXOptions{Interface: f.pod.host.Attrs().Index,
-			Program: coll.Programs["tw_route"], Attach: ebpf.AttachTCXIngress, Anchor: link.Head()})
+		l, err := attachFixtureEndpoint(f.pod.host, coll.Programs["tw_route"], ebpf.AttachTCXIngress, link.Head())
 		if err == nil {
 			t.Cleanup(func() { l.Close() })
 		}

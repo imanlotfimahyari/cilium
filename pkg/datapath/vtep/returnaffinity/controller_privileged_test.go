@@ -180,6 +180,9 @@ func TestPrivilegedSocketControllerLifecycle(t *testing.T) {
 	if err := c.Prepare(n.r); err != nil {
 		t.Fatal(err)
 	}
+	if n.r.NetkitL2 {
+		t.Logf("VTEP_NETKIT_L2=%s", t.Name())
+	}
 	var raw [24]byte
 	if err := c.bundle.maps[SocketControlMap].Lookup(n.r.Cookie, &raw); !errors.Is(err, ebpf.ErrKeyNotExist) {
 		t.Fatal("readiness published before endpoint commit")

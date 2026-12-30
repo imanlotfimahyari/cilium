@@ -193,9 +193,13 @@ Drain before changing device types. The controller checks both ifindexes, link r
 L2 mode, namespace ID and cookie. Missing peer metadata fails admission.
 The pod TCX hooks remain in place; retirement uses the Netkit peer transmit hook.
 Run the controller VM fixture with `--netkit-l2 --agent-test-run '^TestPrivilegedSocketControllerLifecycle$'`
-and the normal agent test binary and runtime object. This switches the lifecycle
-fixture only. Live packet delivery, saved SYN metadata, policy, and restart on
-Netkit are unverified. Do not treat this as a supported deployment.
+and the normal agent test binary and runtime object. For packet coverage, pass the same flag with
+the live binary and its matching objects. Start with
+`--live-test-run '^TestPrivileged(CiliumCoreHandoff|(VXLAN|Geneve)(Local|Remote)Service)$'`.
+Repeat with `--live-test-run '^TestPrivilegedRealAgentProcess$'` and the current
+full agent. The switch changes initial and replacement pod devices; external
+peers stay on veth. Require executed tests, not skips. Live packet delivery,
+saved SYN metadata, policy, and restart on Netkit are unverified. Do not treat this as a supported deployment.
 
 ## Unsupported paths and fundamental limits
 

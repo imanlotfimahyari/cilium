@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 # Copyright Authors of Cilium
+# This file was not reviewed by a human before submission.
 
 import unittest
 
@@ -7,6 +8,13 @@ from validation_results import validate_output
 
 
 class ValidationEvidenceTests(unittest.TestCase):
+    def test_netkit_requires_device_evidence_in_a_passing_test(self):
+        output = "VTEP_SUITE_BEGIN=live\n{}\n--- PASS: TestPacket (1s)\nVTEP_SUITE_EXIT=live:0\nVTEP_VM_EXIT=0\n"
+        for marker, expected in [("", "FAIL"), ("VTEP_NETKIT_L2=Other", "FAIL"),
+                                 ("test.go:1: VTEP_NETKIT_L2=TestPacket", "PASS")]:
+            result = validate_output(output.format(marker), ["live"], ["TestPacket"], netkit_l2=True)
+            self.assertEqual(result["status"], expected)
+
     def test_success_records_passes_and_optional_skips(self):
         output = """VTEP_SUITE_BEGIN=live
 --- PASS: TestMapped (1.00s)

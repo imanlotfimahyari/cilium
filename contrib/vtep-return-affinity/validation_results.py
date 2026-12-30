@@ -1,18 +1,22 @@
 # SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 # Copyright Authors of Cilium
+# This file was not reviewed by a human before submission.
 
 """Evidence checks shared by the disconnected VM runner and kernel matrix."""
 
 import re
 
 
-def validate_output(output, suites, required_tests=()):
+def validate_output(output, suites, required_tests=(), *, netkit_l2=False):
     """Never infer coverage from a zero exit status alone."""
     results = {}
     active = None
     errors = []
+    devices = set()
     for line in output.splitlines():
         line = line.strip()
+        if active in ("agent", "live") and "VTEP_NETKIT_L2=" in line:
+            devices.add((active, line.split("VTEP_NETKIT_L2=", 1)[1]))
         if line.startswith("VTEP_SUITE_BEGIN="):
             name = line.split("=", 1)[1]
             if active is not None or name in results or name not in suites:
@@ -47,6 +51,15 @@ def validate_output(output, suites, required_tests=()):
     for name in required_tests:
         if name not in passed or any(t == name or t.startswith(name + "/") for t in skipped):
             errors.append("required test absent, skipped or incomplete: " + name)
+    if netkit_l2:
+        verified = [(suite, test) for suite, test in devices
+                    if test in results[suite]["passed"] and not any(
+                        t == test or t.startswith(test + "/") for t in results[suite]["skipped"])]
+        if not verified:
+            errors.append("no passing test verified a Netkit L2 pair")
+        for test in required_tests:
+            if not any(t == test or t.startswith(test + "/") for _, t in verified):
+                errors.append("missing Netkit L2 evidence for " + test)
     exits = re.findall(r"^VTEP_VM_EXIT=(\d+)\s*$", output, re.MULTILINE)
     if exits != ["0"]:
         errors.append("missing, repeated or unsuccessful VM exit")

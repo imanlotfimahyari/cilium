@@ -81,7 +81,7 @@ def main():
     p.add_argument("--busybox", type=Path, required=True)
     p.add_argument("--runner", type=Path, required=True)
     p.add_argument("--agent-tests", type=Path)
-    p.add_argument("--netkit-l2", action="store_true", help="Use Netkit L2 instead of veth in the controller lifecycle test only")
+    p.add_argument("--netkit-l2", action="store_true", help="Use Netkit L2 instead of veth in controller, packet handoff and full daemon fixtures")
     p.add_argument("--agent-test-run", default=".")
     p.add_argument("--recovery-disk", type=Path,
                    help="Explicit disposable raw ext4 image, shared only between isolated boots")
@@ -287,7 +287,7 @@ if [ -x /livetest ]; then
   if [ -f /timewait_packet.o ]; then
     export VTEP_RETURN_TIMEWAIT_PACKET_OBJECT=/timewait_packet.o
   fi
-  PRIVILEGED_TESTS=1 VTEP_RETURN_ISOLATED_VM=1 /livetest -test.v -test.run __LIVE_TEST_RUN__
+  PRIVILEGED_TESTS=1 VTEP_RETURN_ISOLATED_VM=1 VTEP_RETURN_TEST_NETKIT_L2=__NETKIT_L2__ /livetest -test.v -test.run __LIVE_TEST_RUN__
   four=$?
   echo VTEP_SUITE_EXIT=live:$four
 fi
@@ -472,8 +472,8 @@ poweroff -f
                 if args.live_tests:
                     suites.append("live")
                 log.flush()
-                report = validate_output(args.log.read_text(), suites, args.require_test)
-                report.update(accelerator=args.accelerator,
+                report = validate_output(args.log.read_text(), suites, args.require_test, netkit_l2=args.netkit_l2)
+                report.update(accelerator=args.accelerator, netkit_l2=args.netkit_l2,
                               vcpus=args.cpus or (2 if args.full_agent else 1),
                               memory=args.memory,
                               emulated=args.accelerator == "tcg",

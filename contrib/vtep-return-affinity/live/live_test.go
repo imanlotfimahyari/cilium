@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 // Package live contains isolated real-kernel socket, endpoint and agent tests.
 package live
@@ -20,8 +21,18 @@ type fixtureLink struct {
 
 // Called in the isolated router namespace. No host networking is modified.
 func makeLink(name, localCIDR, remoteCIDR string, ns *netns.NetNS) (fixtureLink, error) {
-	veth := &netlink.Veth{LinkAttrs: netlink.LinkAttrs{Name: name}, PeerName: name + "-r"}
-	if err := netlink.LinkAdd(veth); err != nil {
+	return makePair(name, localCIDR, remoteCIDR, ns, false)
+}
+
+func makePair(name, localCIDR, remoteCIDR string, ns *netns.NetNS, netkit bool) (fixtureLink, error) {
+	attrs := netlink.LinkAttrs{Name: name}
+	var pair netlink.Link = &netlink.Veth{LinkAttrs: attrs, PeerName: name + "-r"}
+	if netkit {
+		nk := &netlink.Netkit{LinkAttrs: attrs, Mode: netlink.NETKIT_MODE_L2, Policy: netlink.NETKIT_POLICY_FORWARD, PeerPolicy: netlink.NETKIT_POLICY_BLACKHOLE, Scrub: netlink.NETKIT_SCRUB_NONE, PeerScrub: netlink.NETKIT_SCRUB_DEFAULT}
+		nk.SetPeerAttrs(&netlink.LinkAttrs{Name: name + "-r"})
+		pair = nk
+	}
+	if err := netlink.LinkAdd(pair); err != nil {
 		return fixtureLink{}, err
 	}
 	host, err := netlink.LinkByName(name)

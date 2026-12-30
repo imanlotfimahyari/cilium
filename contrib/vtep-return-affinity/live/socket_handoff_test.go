@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package live
 
@@ -71,12 +72,29 @@ type handoffFixture struct {
 	listener                *net.TCPListener
 }
 
-func newHandoffNetwork(t *testing.T) *handoffFixture {
-	t.Helper()
-	return newHandoffNetworkWithTunnel(t, false)
+// Only the router side changes: pod ingress and pre-queue hooks remain TCX.
+// Use the same logical directions as the production endpoint loader.
+func attachFixtureEndpoint(dev netlink.Link, prog *ebpf.Program, direction ebpf.AttachType, anchor link.Anchor) (link.Link, error) {
+	if dev.Type() == "netkit" {
+		nk, ok := dev.(*netlink.Netkit)
+		if !ok || !nk.IsPrimary() || nk.Mode != netlink.NETKIT_MODE_L2 {
+			return nil, fmt.Errorf("expected a Netkit L2 primary")
+		}
+		attach := ebpf.AttachNetkitPeer
+		if direction == ebpf.AttachTCXEgress {
+			attach = ebpf.AttachNetkitPrimary
+		}
+		return link.AttachNetkit(link.NetkitOptions{Interface: nk.Index, Program: prog, Attach: attach, Anchor: anchor})
+	}
+	return link.AttachTCX(link.TCXOptions{Interface: dev.Attrs().Index, Program: prog, Attach: direction, Anchor: anchor})
 }
 
-func newHandoffNetworkWithTunnel(t *testing.T, geneve bool) *handoffFixture {
+func newHandoffNetwork(t *testing.T) *handoffFixture {
+	t.Helper()
+	return newHandoffNetworkWithTunnel(t, false, os.Getenv("VTEP_RETURN_TEST_NETKIT_L2") == "1")
+}
+
+func newHandoffNetworkWithTunnel(t *testing.T, geneve, netkit bool) *handoffFixture {
 	t.Helper()
 	f := &handoffFixture{rootTest: t, cleanup: t.Cleanup, attachments: make(map[string]link.Link), router: testns.NewNetNS(t), podNS: testns.NewNetNS(t),
 		nativeNS: testns.NewNetNS(t), peerNS: [2]*netns.NetNS{testns.NewNetNS(t), testns.NewNetNS(t)}}
@@ -88,9 +106,17 @@ func newHandoffNetworkWithTunnel(t *testing.T, geneve bool) *handoffFixture {
 		if err := netlink.LinkSetUp(lo); err != nil {
 			return err
 		}
-		f.pod, err = makeLink("h-pod", "198.51.100.1/24", "198.51.100.10/24", f.podNS)
+		f.pod, err = makePair("h-pod", "198.51.100.1/24", "198.51.100.10/24", f.podNS, netkit)
 		if err != nil {
 			return err
+		}
+		if netkit {
+			host, hOK := f.pod.host.(*netlink.Netkit)
+			peer, pOK := f.pod.remote.(*netlink.Netkit)
+			if !hOK || !pOK || !host.IsPrimary() || peer.IsPrimary() || host.Mode != netlink.NETKIT_MODE_L2 || peer.Mode != netlink.NETKIT_MODE_L2 {
+				return fmt.Errorf("wrong Netkit L2 pair")
+			}
+			t.Logf("VTEP_NETKIT_L2=%s", t.Name())
 		}
 		f.native, err = makeLink("h-native", "203.0.113.1/24", "203.0.113.10/24", f.nativeNS)
 		if err != nil {
@@ -191,7 +217,7 @@ func newHandoffListenerFixture(t *testing.T, object string, mapped bool) *handof
 
 func newHandoffListenerFixtureWithTunnel(t *testing.T, object string, mapped, geneve bool) *handoffFixture {
 	t.Helper()
-	f := newHandoffNetworkWithTunnel(t, geneve)
+	f := newHandoffNetworkWithTunnel(t, geneve, os.Getenv("VTEP_RETURN_TEST_NETKIT_L2") == "1")
 	spec, err := ebpf.LoadCollectionSpec(object)
 	if err != nil {
 		t.Fatal(err)
@@ -303,8 +329,7 @@ func newHandoffListenerFixtureWithTunnel(t *testing.T, object string, mapped, ge
 		}{
 			{"handoff_from_overlay", f.nodeVTEP}, {"handoff_from_native", f.native.host}, {"handoff_from_pod", f.pod.host},
 		} {
-			l, err := link.AttachTCX(link.TCXOptions{Interface: entry.iface.Attrs().Index,
-				Program: f.collection.Programs[entry.name], Attach: ebpf.AttachTCXIngress})
+			l, err := attachFixtureEndpoint(entry.iface, f.collection.Programs[entry.name], ebpf.AttachTCXIngress, nil)
 			if err != nil {
 				return err
 			}
@@ -536,8 +561,7 @@ func TestPrivilegedCiliumCoreHandoff(t *testing.T) {
 		var attached link.Link
 		if err := f.router.Do(func() error {
 			var err error
-			attached, err = link.AttachTCX(link.TCXOptions{Interface: f.pod.host.Attrs().Index,
-				Program: f.collection.Programs["handoff_from_host"], Attach: ebpf.AttachTCXEgress})
+			attached, err = attachFixtureEndpoint(f.pod.host, f.collection.Programs["handoff_from_host"], ebpf.AttachTCXEgress, nil)
 			return err
 		}); err != nil {
 			t.Fatal(err)
