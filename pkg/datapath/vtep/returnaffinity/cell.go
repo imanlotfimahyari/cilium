@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package returnaffinity
 
@@ -18,7 +19,7 @@ import (
 
 // Cell owns the socket controller, not the superseded CT/guard experiment.
 var Cell = cell.Module("vtep-return-affinity", "Experimental tunnel socket return affinity",
-	cell.Provide(provideController))
+	cell.Provide(provideController, gatewayCommands))
 
 func provideController(lc cell.Lifecycle, logger *slog.Logger) *Controller {
 	c := NewController(logger, ControllerConfig{

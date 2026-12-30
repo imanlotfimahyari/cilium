@@ -299,8 +299,17 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 			if (err)
 				break;
 			snat.port = reply.router_port;
-			if (map_update_elem(&cilium_vtep_svc_fwd4, request, &snat, BPF_NOEXIST))
-				map_delete_elem(&cilium_vtep_svc_rev4, &reply);
+			if (map_update_elem(&cilium_vtep_svc_fwd4, request, &snat, BPF_NOEXIST)) {
+				/* This reservation never became visible to a client.
+				 * Hold the original value pointer across deletion: never
+				 * mark a later reuse of this reply key for collection.
+				 */
+				reverse = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
+				if (reverse && map_delete_elem(&cilium_vtep_svc_rev4, &reply))
+					__sync_val_compare_and_swap(&reverse->lifecycle,
+								    binding.lifecycle,
+								    VTEP_SERVICE_RETRY_REVERSE);
+			}
 			break;
 		}
 		found = map_lookup_elem(&cilium_vtep_svc_fwd4, request);

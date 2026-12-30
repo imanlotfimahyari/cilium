@@ -196,6 +196,10 @@ func TestPrivilegedSocketControllerLifecycle(t *testing.T) {
 	}
 	t.Cleanup(func() { listener.Close() })
 	// Real TCP hand-off is checked by the separate agent-process suite.
+	addr := c.peers[0].Address
+	if flags, _, err := c.gateway("drain", addr); err != nil || flags&peerDrain == 0 {
+		t.Fatalf("drain: %v", err)
+	}
 	ownerID := socketMapID(t, c.bundle.maps[SocketOwnerMap])
 	c.Close()
 	restored := NewController(nil, c.cfg)
@@ -206,6 +210,14 @@ func TestPrivilegedSocketControllerLifecycle(t *testing.T) {
 	}
 	if err := restored.InitializeRuntime(spec); err != nil {
 		t.Fatalf("warm runtime: %+v", err)
+	}
+	flags, rev, err := restored.gateway("status", addr)
+	if err != nil || flags&peerManualDrain == 0 {
+		t.Fatalf("lost hold: %v", err)
+	}
+	rev.Close()
+	if flags, _, err := restored.gateway("resume", addr); err != nil || flags&peerDrain != 0 {
+		t.Fatalf("resume: %v", err)
 	}
 	if socketMapID(t, restored.bundle.maps[SocketOwnerMap]) != ownerID {
 		t.Fatal("agent restore replaced canonical socket storage")

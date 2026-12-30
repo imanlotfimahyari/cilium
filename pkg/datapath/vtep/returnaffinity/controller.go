@@ -29,11 +29,12 @@ const SocketCapacity = 4096
 
 // Upper bits of the peer map value, shared with vtep_return_peer.h.
 const (
-	peerDrain     uint16 = 1 << 8
-	PeerNodePort  uint16 = 1 << 9
-	PeerClusterIP uint16 = 1 << 10
-	PeerUDP       uint16 = 1 << 11
-	PeerPreserve  uint16 = 1 << 12
+	peerDrain       uint16 = 1 << 8
+	peerManualDrain uint16 = 1 << 13
+	PeerNodePort    uint16 = 1 << 9
+	PeerClusterIP   uint16 = 1 << 10
+	PeerUDP         uint16 = 1 << 11
+	PeerPreserve    uint16 = 1 << 12
 )
 
 func validServiceMax(n uint32) bool { return n >= 256 && n <= 65536 }
@@ -78,13 +79,12 @@ func (c *Controller) restoreAdmission() error {
 		if err := m.Lookup(key, &got); err != nil {
 			return fmt.Errorf("missing pinned VTEP peer: %w", err)
 		}
-		want := c.peerValue(p)
+		want, err := c.admissionValue(p, got, "restore")
+		if err != nil {
+			return err
+		}
 		if got == want {
 			continue
-		}
-		binary.NativeEndian.PutUint16(got[6:], binary.NativeEndian.Uint16(got[6:])^peerDrain)
-		if got != want {
-			return fmt.Errorf("pinned VTEP peer changed outside the controller")
 		}
 		changes[key] = want
 	}

@@ -45,3 +45,37 @@ func TestServiceAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestManualGatewayDrain(t *testing.T) {
+	p := Peer{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}, ServiceIdentity: 151, ServiceFlags: PeerPreserve | PeerNodePort}
+	c := NewController(nil, ControllerConfig{Enabled: true})
+	if err := c.ConfigurePeers([]Peer{p}); err != nil {
+		t.Fatal(err)
+	}
+	base := c.peerValue(p)
+	drained, err := c.admissionValue(p, base, "drain")
+	if err != nil || binary.NativeEndian.Uint16(drained[6:]) != 0x3397 {
+		t.Fatalf("manual hold: %x %v", drained, err)
+	}
+	for _, action := range []string{"restore", "drain", "status"} {
+		if x, err := c.admissionValue(p, drained, action); err != nil || x != drained {
+			t.Fatalf("%s changed hold", action)
+		}
+	}
+	if x, err := c.admissionValue(p, drained, "resume"); err != nil || x != base {
+		t.Fatal("failed to resume")
+	}
+	if err := c.ConfigureAdmission(4096, [][4]byte{p.Address}); err != nil {
+		t.Fatal(err)
+	}
+	if x, err := c.admissionValue(p, drained, "resume"); err != nil || x != c.peerValue(p) {
+		t.Fatal("overrode configured hold")
+	}
+	for _, mask := range []uint16{peerDrain, PeerClusterIP, 1} {
+		bad := drained
+		binary.NativeEndian.PutUint16(bad[6:], binary.NativeEndian.Uint16(drained[6:])^mask)
+		if _, err := c.admissionValue(p, bad, "restore"); err == nil {
+			t.Fatal("invalid intent or authority accepted")
+		}
+	}
+}

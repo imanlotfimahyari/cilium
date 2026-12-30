@@ -54,7 +54,7 @@ respective checkpoints.
 | Datapath | Direct-pod IPv4/TCP over VXLAN or Geneve. IPv4/TCP LoadBalancer VIPs over Geneve or VXLAN with `externalTrafficPolicy: Cluster`. Use IPv4 underlay, veth/TCX, BPF host routing and kube-proxy replacement. Disable DSR on both overlays |
 | Selection | Newly created eligible synchronous CNI endpoints; recreate existing pods to opt in; install hooks before listening |
 | Peers | Exact configured outer IP/tunnel MAC pairs; client ranges separate from node/pod/Service ranges; underlay must enforce trusted origins |
-| Configuration lifecycle | Startup-only flag; explicit agent rollout; peer admission can pause on restart; identity, MAC and address remain frozen; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
+| Configuration lifecycle | Startup-only flag; explicit agent rollout; peer admission can pause live via the agent shell or on restart via Helm; identity, MAC and address remain frozen; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
 | State compatibility | Canonical map schema 9 and journal format 2. Drain and disable schema 8 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
 
 Exact peer matching relies on trusted underlay origins. Configure underlay
@@ -104,7 +104,7 @@ Only apply them with the patched agent and existing prerequisites above.
 | Value | Default | Contract |
 | --- | --- | --- |
 | `serviceMapMax` | 4096 | 256–65536 entries in **each** non-evicting Service map. Resize only after draining and disabling with the old configuration. The schema records the size and restore checks both maps. |
-| `drainingPeers` | [] | List of exact configured peers. Roll the agent to stop new Service reservations and direct inbound SYN admissions. Existing bindings still forward. Remove from this list and restart to resume. |
+| `drainingPeers` | [] | List of exact configured peers. Roll the agent to stop new Service reservations and direct inbound SYN admissions. Existing bindings still forward. Remove from this list and restart to release the configuration hold. Manual holds are independent. |
 | `preserveClientIP` | false | TCP only. Translate the client port but retain its IPv4 address. Requires local backends only; a remote selection is rejected without retry. |
 | `udp` | false | IPv4 UDP LoadBalancer with a local backend only; no automatic expiry. Reserve UDP ports 10000–19999 on the router as well. |
 | `nodePort` | false | Allow routable NodePort entries in the Cilium LB map. Does not advertise node addresses. |
@@ -127,6 +127,26 @@ selection is rejected, not retried locally. Use a single ingress node with
 only local backends. UDP requires an existing reply CT verdict, an exact
 port reservation and matching protocol. It does not use TCP socket ownership.
 Stop senders and drain delayed datagrams before resetting state.
+
+### Live gateway admission
+
+On **each** ingress agent, use the local admin shell with an exact configured peer:
+
+```sh
+cilium-dbg shell -- vtep/gateway drain "$PEER"
+cilium-dbg shell -- vtep/gateway status "$PEER"
+cilium-dbg shell -- vtep/gateway resume "$PEER"
+```
+
+A manual hold is pinned together with the effective drain bit and survives
+compatible agent restarts. Resume clears only the manual hold. If Helm still
+requests a drain the effective bit stays set. Release manual holds before a
+downgrade. A full disable removes pins. No cluster-wide transaction is implied.
+Packets already admitted may still complete. Status samples reverse reservations
+(including pending and quarantined entries), not sockets; counts can change
+during the scan. Verify workload drain separately. This does not migrate flows.
+
+### Address preservation and cleanup
 
 With `preserveClientIP`, only use non-overlapping WORLD client ranges in the
 configured VTEP prefixes. Direct peer TCP sources must avoid ports 10000–19999.

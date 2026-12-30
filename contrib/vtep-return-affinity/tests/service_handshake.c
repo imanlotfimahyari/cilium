@@ -72,5 +72,24 @@ int main(void)
 	assert(!vtep_service_track4(&binding, &synack, 20, true));
 	binding.lifecycle = VTEP_SERVICE_COLLECTING;
 	assert(!vtep_service_track4(&binding, &ack, 20, false));
+	/* Remote close, including sequence wrap and a delayed final ACK.
+	 * Neither the wrong ACK nor a wire reset may retire the binding.
+	 */
+	struct vtep_service_binding4 remote = {.backend_node = 1};
+	struct tcphdr client = {.doff = 5, .fin = 1, .seq = UINT32_MAX};
+	struct tcphdr server = {.doff = 5, .ack = 1, .fin = 1, .seq = 37, .ack_seq = 0};
+
+	assert(vtep_service_track4(&remote, &client, 20, false));
+	assert(vtep_service_track4(&remote, &server, 22, true));
+	assert(vtep_service_track4(&remote, &rst, 20, true));
+	ack.ack_seq = 39;
+	assert(vtep_service_track4(&remote, &ack, 20, false));
+	assert(!remote.lifecycle);
+	ack.ack_seq = 40;
+	assert(vtep_service_track4(&remote, &ack, 20, false));
+	assert(remote.lifecycle == now + VTEP_SERVICE_QUIET_NS);
+	now += 100;
+	assert(vtep_service_track4(&remote, &server, 22, true));
+	assert(remote.lifecycle == now + VTEP_SERVICE_QUIET_NS);
 	return 0;
 }
