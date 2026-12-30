@@ -146,6 +146,26 @@ Packets already admitted may still complete. Status samples reverse reservations
 (including pending and quarantined entries), not sockets; counts can change
 during the scan. Verify workload drain separately. This does not migrate flows.
 
+### Incomplete remote TCP closes
+
+After **independently confirming that the old backend has been destroyed or
+fenced**, keep its address out of reuse and drain the affected peer on every
+ingress agent. Ensure that no new requests can reach the old backend. Only then,
+on each ingress agent, run:
+
+```sh
+cilium-dbg shell -- vtep/retire-remote "$PEER" "$BACKEND_NODE" "$POD" confirm-retired
+```
+
+Use the remote node's tunnel address. The command targets all TCP ports on that
+exact peer/node/pod combination. It cannot verify the operator's fencing claim.
+Running it against a live backend can interrupt connections. It only marks
+established remote TCP reservations with matching forward and reverse entries.
+The usual collector waits for at least 120 seconds of quiet; matching packets
+extend the deadline. Repeat after pending handshakes have settled. Confirm
+cleanup before allowing address reuse. No map reset, new hook or packet is
+required. Live kernel validation is pending.
+
 ### Address preservation and cleanup
 
 With `preserveClientIP`, only use non-overlapping WORLD client ranges in the

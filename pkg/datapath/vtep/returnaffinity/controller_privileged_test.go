@@ -5,6 +5,7 @@
 package returnaffinity
 
 import (
+	"encoding/binary"
 	"errors"
 	"fmt"
 	"net"
@@ -197,6 +198,13 @@ func TestPrivilegedSocketControllerLifecycle(t *testing.T) {
 	t.Cleanup(func() { listener.Close() })
 	// Real TCP hand-off is checked by the separate agent-process suite.
 	addr := c.peers[0].Address
+	request, err := retirementRequest([]string{"192.0.2.2", "192.0.2.3", "192.0.2.4", "confirm-retired"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.quarantineRemote(request); err == nil {
+		t.Fatal("retirement allowed without a drain")
+	}
 	if flags, _, err := c.gateway("drain", addr); err != nil || flags&peerDrain == 0 {
 		t.Fatalf("drain: %v", err)
 	}
@@ -216,6 +224,41 @@ func TestPrivilegedSocketControllerLifecycle(t *testing.T) {
 		t.Fatalf("lost hold: %v", err)
 	}
 	rev.Close()
+	t.Run("retire_remote_after_restart", func(t *testing.T) {
+		fwd := restored.bundle.maps[ServiceForwardMap]
+		reverse := restored.bundle.maps[ServiceReverseMap]
+		var forwardKey [24]byte
+		var replyKey [12]byte
+		var forwardValue [8]byte
+		var binding [64]byte
+		copy(forwardKey[:4], request[16:20])
+		copy(forwardKey[12:16], request[24:28])
+		forwardKey[22] = unix.IPPROTO_TCP
+		binary.BigEndian.PutUint16(forwardKey[20:22], 8080)
+		copy(replyKey[:4], request[24:28])
+		copy(replyKey[8:10], forwardKey[20:22])
+		binary.BigEndian.PutUint16(replyKey[10:], 10123)
+		copy(forwardValue[:4], request[20:24])
+		copy(forwardValue[4:6], replyKey[10:])
+		copy(binding[:24], forwardKey[:])
+		copy(binding[24:28], request[20:24])
+		if err := fwd.Update(forwardKey, forwardValue, ebpf.UpdateNoExist); err != nil {
+			t.Fatal(err)
+		}
+		defer fwd.Delete(forwardKey)
+		if err := reverse.Update(replyKey, binding, ebpf.UpdateNoExist); err != nil {
+			t.Fatal(err)
+		}
+		defer reverse.Delete(replyKey)
+		for _, want := range []uint32{1, 0} {
+			if got, err := restored.quarantineRemote(request); err != nil || got != want {
+				t.Fatalf("quarantine marked %d, want %d: %v", got, want, err)
+			}
+		}
+		if err := reverse.Lookup(replyKey, &binding); err != nil || binary.NativeEndian.Uint64(binding[32:40]) <= 2 {
+			t.Fatalf("missing quiet deadline: %v", err)
+		}
+	})
 	if flags, _, err := restored.gateway("resume", addr); err != nil || flags&peerDrain != 0 {
 		t.Fatalf("resume: %v", err)
 	}

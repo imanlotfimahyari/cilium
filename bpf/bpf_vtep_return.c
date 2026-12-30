@@ -58,6 +58,25 @@ int cil_vtep_before_queue(struct __sk_buff *ctx)
 		vtep_socket_before_queue4(ctx, vtep_queue_cookie) < 0) ? TC_ACT_SHOT : TC_ACT_OK;
 }
 
+/* Test-run only, never attach this control program to a device. */
+__section("tc/vtep_retire_remote")
+int cil_vtep_retire_remote(struct __sk_buff *ctx)
+{
+	struct vtep_retirement4 r = {};
+	const struct vtep_socket_peer *peer;
+
+	if (ctx_load_bytes(ctx, 16, &r, 12) < 0)
+		return TC_ACT_SHOT;
+	peer = map_lookup_elem(&cilium_vtep_peers4, &r.peer);
+	if (!peer || !(peer->service_identity & VTEP_PEER_DRAIN))
+		return TC_ACT_SHOT;
+	r.deadline = vtep_service_deadline4();
+	if (for_each_map_elem(&cilium_vtep_svc_rev4, &vtep_service_retire_one4, &r, 0) < 0 ||
+	    ctx_store_bytes(ctx, 28, &r.marked, sizeof(r.marked), 0) < 0)
+		return TC_ACT_SHOT;
+	return TC_ACT_OK;
+}
+
 __section("tc/vtep_collect")
 int cil_vtep_collect(__maybe_unused struct __sk_buff *ctx)
 {

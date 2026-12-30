@@ -136,6 +136,7 @@ type Controller struct {
 	bundle                        *SocketBundle
 	spec                          *ebpf.CollectionSpec
 	collector                     *ebpf.Program
+	retireRemote                  *ebpf.Program
 	retired                       *ebpf.Program
 	stop                          context.CancelFunc
 	done                          chan struct{}
@@ -410,6 +411,14 @@ func (c *Controller) InitializeRuntime(spec *ebpf.CollectionSpec) (err error) {
 		c.collector = nil
 		return err
 	}
+	control := coll.Programs["cil_vtep_retire_remote"]
+	if control == nil {
+		return fmt.Errorf("missing VTEP remote retirement program")
+	}
+	c.retireRemote, err = control.Clone()
+	if err != nil {
+		return err
+	}
 	c.spec = spec
 	ctx, cancel := context.WithCancel(context.Background())
 	c.stop, c.done = cancel, make(chan struct{})
@@ -668,6 +677,9 @@ func (c *Controller) Close() error {
 	var err error
 	if c.collector != nil {
 		err = errors.Join(err, c.collector.Close())
+	}
+	if c.retireRemote != nil {
+		err = errors.Join(err, c.retireRemote.Close())
 	}
 	if c.retired != nil {
 		err = errors.Join(err, c.retired.Close())

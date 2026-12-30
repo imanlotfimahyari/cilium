@@ -117,6 +117,39 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 	return old != VTEP_SERVICE_COLLECTING && old != VTEP_SERVICE_RETRY_REVERSE;
 }
 #else
+/* Operator-confirmed retirement, never inferred from wire resets or timeouts.
+ * Only quarantine established remote TCP reservations. The normal collector
+ * owns deletion, including reverse-only retries and forward revalidation.
+ */
+struct vtep_retirement4 {
+	__be32 peer;
+	__be32 node;
+	__be32 backend;
+	__u32 marked;
+	__u64 deadline;
+};
+
+static long
+vtep_service_retire_one4(void *map __attribute__((unused)),
+			 const struct vtep_service_reply4 *reply,
+			 struct vtep_service_binding4 *binding, struct vtep_retirement4 *r)
+{
+	const struct vtep_service_snat4 *forward;
+
+	if (!r->node || !r->peer || !r->backend || binding->request.protocol != IPPROTO_TCP ||
+	    binding->backend_node != r->node || binding->request.peer != r->peer ||
+	    binding->request.backend != r->backend || reply->backend != r->backend ||
+	    reply->backend_port != binding->request.backend_port || binding->socket_cookie ||
+	    binding->request.preserve || vtep_service_state4(binding))
+		return 0;
+	forward = map_lookup_elem(&cilium_vtep_svc_fwd4, &binding->request);
+	if (!forward || forward->port != reply->router_port || forward->backend_node != r->node)
+		return 0;
+	if (!__sync_val_compare_and_swap(&binding->lifecycle, 0, r->deadline))
+		r->marked++;
+	return 0;
+}
+
 static long
 vtep_service_collect_one4(void *map, const struct vtep_service_reply4 *reply,
 			  struct vtep_service_binding4 *binding, const __u64 *now)

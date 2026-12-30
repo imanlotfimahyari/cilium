@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <errno.h>
+#include <netinet/in.h>
 #define __u8 uint8_t
 #define __u16 uint16_t
 #define __u32 uint32_t
@@ -39,7 +40,7 @@ int main(void)
 {
  struct vtep_service_binding4 binding = {};
  struct vtep_service_reply4 key = {.router_port = 42};
- const uint64_t now = 100;
+ uint64_t now = 100;
 #define RUN() vtep_service_collect_one4(&cilium_vtep_svc_rev4, &key, &binding, &now)
  RUN(); /* established, idle */
  binding.lifecycle = 101;
@@ -67,5 +68,39 @@ int main(void)
  binding.lifecycle = VTEP_SERVICE_SYNACK | 99;
  RUN();
  assert(deletes == 3 && releases == 3);
+ struct vtep_retirement4 r = {.peer = 1, .node = 2, .backend = 3, .deadline = 150};
+ binding = (struct vtep_service_binding4){
+  .backend_node = 2, .request = {.peer = 1, .backend = 3, .protocol = IPPROTO_TCP},
+ };
+ key.backend = 3;
+ fixture_forward.backend_node = 2;
+ #define RETIRE() vtep_service_retire_one4(0, &key, &binding, &r)
+ r.peer = 4;
+ RETIRE();
+ r.peer = 1;
+ r.node = 4;
+ RETIRE();
+ r.node = 2;
+ r.backend = 4;
+ RETIRE();
+ r.backend = 3;
+ binding.request.protocol = IPPROTO_UDP;
+ RETIRE();
+ binding.request.protocol = IPPROTO_TCP;
+ fixture_forward.port = 43;
+ RETIRE();
+ fixture_forward.port = 42;
+ binding.backend_node = 0;
+ RETIRE();
+ binding.backend_node = 2;
+ assert(!r.marked && !binding.lifecycle);
+ RETIRE();
+ RETIRE();
+ assert(r.marked == 1 && binding.lifecycle == 150);
+ RUN();
+ assert(deletes == 3 && releases == 3);
+ now = 151;
+ RUN();
+ assert(deletes == 4 && releases == 4);
  return 0;
 }

@@ -79,3 +79,16 @@ func TestManualGatewayDrain(t *testing.T) {
 		}
 	}
 }
+
+func TestRetirementRequest(t *testing.T) {
+	args := []string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "confirm-retired"}
+	r, err := retirementRequest(args)
+	if err != nil || [12]byte(r[16:28]) != [12]byte{192, 0, 2, 1, 192, 0, 2, 2, 192, 0, 2, 3} {
+		t.Fatal("retirement request wire layout", err)
+	}
+	for _, bad := range [][]string{args[:3], {args[0], "0.0.0.0", args[2], args[3]}, {args[0], args[1], "::1", args[3]}, {args[0], args[1], "192.0.2.0/24", args[3]}} {
+		if _, err := retirementRequest(bad); err == nil {
+			t.Fatal("accepted ambiguous or unconfirmed retirement")
+		}
+	}
+}

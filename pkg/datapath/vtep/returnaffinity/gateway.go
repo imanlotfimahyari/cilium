@@ -84,55 +84,116 @@ func gatewayCommands(c *Controller) hive.ScriptCmdsOut {
 	if !c.Enabled() {
 		return hive.NewScriptCmds(nil)
 	}
-	return hive.NewScriptCmds(map[string]script.Cmd{"vtep/gateway": script.Command(
-		script.CmdUsage{Summary: "Change node-local VTEP admission or sample Service reservations", Args: "drain|resume|status PEER_IPV4"},
-		func(s *script.State, args ...string) (script.WaitFunc, error) {
-			if len(args) != 2 || (args[0] != "status" && args[0] != "drain" && args[0] != "resume") {
-				return nil, fmt.Errorf("expected drain|resume|status PEER_IPV4")
-			}
-			ip, err := netip.ParseAddr(args[1])
-			if err != nil || !ip.Is4() {
-				return nil, fmt.Errorf("expected IPv4 peer")
-			}
-			flags, rev, err := c.gateway(args[0], ip.As4())
+	return hive.NewScriptCmds(map[string]script.Cmd{
+		"vtep/retire-remote": script.Command(script.CmdUsage{
+			Summary: "Quarantine stale remote TCP bindings after independently confirming endpoint retirement",
+			Args:    "PEER NODE POD confirm-retired",
+		}, func(s *script.State, args ...string) (script.WaitFunc, error) {
+			request, err := retirementRequest(args)
 			if err != nil {
 				return nil, err
 			}
-			s.Logf("draining=%t manual=%t\n", flags&peerDrain != 0, flags&peerManualDrain != 0)
-			if rev == nil {
-				return nil, nil
+			marked, err := c.quarantineRemote(request)
+			if err == nil {
+				s.Logf("quarantined=%d; allow at least 120 seconds of quiet before reuse\n", marked)
 			}
-			defer rev.Close()
-			var key [12]byte
-			var value [64]byte
-			var local, remote, quiet, unconfirmed, udp int
-			it := rev.Iterate()
-			for it.Next(&key, &value) {
-				if err := s.Context().Err(); err != nil {
+			return nil, err
+		}),
+		"vtep/gateway": script.Command(
+			script.CmdUsage{Summary: "Change node-local VTEP admission or sample Service reservations", Args: "drain|resume|status PEER_IPV4"},
+			func(s *script.State, args ...string) (script.WaitFunc, error) {
+				if len(args) != 2 || (args[0] != "status" && args[0] != "drain" && args[0] != "resume") {
+					return nil, fmt.Errorf("expected drain|resume|status PEER_IPV4")
+				}
+				ip, err := netip.ParseAddr(args[1])
+				if err != nil || !ip.Is4() {
+					return nil, fmt.Errorf("expected IPv4 peer")
+				}
+				flags, rev, err := c.gateway(args[0], ip.As4())
+				if err != nil {
 					return nil, err
 				}
-				if [4]byte(value[:4]) != ip.As4() {
-					continue
+				s.Logf("draining=%t manual=%t\n", flags&peerDrain != 0, flags&peerManualDrain != 0)
+				if rev == nil {
+					return nil, nil
 				}
-				if [4]byte(value[24:28]) == [4]byte{} {
-					local++
-				} else {
-					remote++
+				defer rev.Close()
+				var key [12]byte
+				var value [64]byte
+				var local, remote, quiet, unconfirmed, udp int
+				it := rev.Iterate()
+				for it.Next(&key, &value) {
+					if err := s.Context().Err(); err != nil {
+						return nil, err
+					}
+					if [4]byte(value[:4]) != ip.As4() {
+						continue
+					}
+					if [4]byte(value[24:28]) == [4]byte{} {
+						local++
+					} else {
+						remote++
+					}
+					state := binary.NativeEndian.Uint64(value[32:40])
+					switch {
+					case value[22] == 17:
+						udp++
+					case state>>62 != 0:
+						unconfirmed++
+					case state > 2:
+						quiet++
+					}
 				}
-				state := binary.NativeEndian.Uint64(value[32:40])
-				switch {
-				case value[22] == 17:
-					udp++
-				case state>>62 != 0:
-					unconfirmed++
-				case state > 2:
-					quiet++
+				if err := it.Err(); err != nil {
+					return nil, err
 				}
-			}
-			if err := it.Err(); err != nil {
-				return nil, err
-			}
-			s.Logf("Service sample: local=%d remote=%d pending=%d quiet=%d udp=%d (not proof of socket drain)\n", local, remote, unconfirmed, quiet, udp)
-			return nil, nil
-		})})
+				s.Logf("Service sample: local=%d remote=%d pending=%d quiet=%d udp=%d (not proof of socket drain)\n", local, remote, unconfirmed, quiet, udp)
+				return nil, nil
+			})})
+}
+
+// The test-run skb carries the three addresses after the Ethernet header.
+// The kernel writes the count at offset 28. No packet is transmitted.
+func retirementRequest(args []string) ([64]byte, error) {
+	var request [64]byte
+	if len(args) != 4 || args[3] != "confirm-retired" {
+		return request, fmt.Errorf("expected PEER NODE POD confirm-retired")
+	}
+	for i, raw := range args[:3] {
+		ip, err := netip.ParseAddr(raw)
+		if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() {
+			return request, fmt.Errorf("expected exact unicast IPv4 address")
+		}
+		copy(request[16+4*i:], ip.AsSlice())
+	}
+	return request, nil
+}
+
+func (c *Controller) quarantineRemote(request [64]byte) (uint32, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.runtimeReady || c.closed || c.gcErr != nil || c.retireRemote == nil {
+		return 0, fmt.Errorf("VTEP runtime unavailable")
+	}
+	addr := [4]byte(request[16:20])
+	i := slices.IndexFunc(c.peers, func(p Peer) bool { return p.Address == addr })
+	if i < 0 {
+		return 0, fmt.Errorf("unknown VTEP peer")
+	}
+	var got [8]byte
+	if err := c.bundle.maps[SocketPeerMap].Lookup(binary.NativeEndian.Uint32(addr[:]), &got); err != nil {
+		return 0, err
+	}
+	want, err := c.admissionValue(c.peers[i], got, "status")
+	if err != nil || got != want || binary.NativeEndian.Uint16(got[6:])&peerDrain == 0 {
+		return 0, fmt.Errorf("requires a verified draining gateway")
+	}
+	ret, out, err := c.retireRemote.Test(request[:])
+	if err != nil {
+		return 0, err
+	}
+	if ret != 0 || len(out) < 32 {
+		return 0, fmt.Errorf("remote quarantine did not complete; check gateway status")
+	}
+	return binary.NativeEndian.Uint32(out[28:]), nil
 }
