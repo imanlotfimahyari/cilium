@@ -22,6 +22,7 @@
 #include "endian.h"
 #include "socket.h"
 #include "vtep_return_peer.h"
+#include "vtep_return_tfo.h"
 
 #ifndef VTEP_SOCKET_MAX_TICKETS
 #define VTEP_SOCKET_MAX_TICKETS 4096
@@ -211,8 +212,19 @@ vtep_socket_admit4(struct __sk_buff *ctx, __u64 netns, __u32 origin,
 	    (ip.frag_off & bpf_htons(0x3fff)) ||
 	    ctx_load_bytes(ctx, sizeof(struct ethhdr) + sizeof(ip), &tcp, sizeof(tcp)) < 0 ||
 	    tcp.doff < 5 || !tcp.syn || tcp.ack || tcp.fin || tcp.rst ||
-	    bpf_ntohs(ip.tot_len) != sizeof(ip) + (__u32)tcp.doff * 4)
-		return -EINVAL; /* No fragments, IP options or SYN payload/TFO. */
+	    bpf_ntohs(ip.tot_len) < sizeof(ip) + (__u32)tcp.doff * 4)
+		return -EINVAL;
+	if (bpf_ntohs(ip.tot_len) > sizeof(ip) + (__u32)tcp.doff * 4) {
+		const struct vtep_socket_peer *gateway;
+
+		if (origin != VTEP_SOCKET_TUNNEL)
+			return -EINVAL;
+		gateway = map_lookup_elem(&cilium_vtep_peers4, &peer);
+		if (!gateway || !(gateway->service_identity & VTEP_PEER_TFO) ||
+		    !vtep_tfo_cookie4(ctx, sizeof(struct ethhdr) + sizeof(ip) + sizeof(tcp),
+				      (__u32)tcp.doff * 4 - sizeof(tcp)))
+			return -EINVAL;
+	}
 	key.token = vtep_socket_nonce4(netns);
 	if (!key.token)
 		return -VTEP_SOCKET_ENOSPC;
@@ -397,8 +409,26 @@ static __always_inline int vtep_socket_sockops4(struct bpf_sock_ops *ctx)
 		}
 		return 0;
 	}
-	if (!sk || !ctx->is_fullsock || !request.ticket.request_cookie)
+	if (!sk || !ctx->is_fullsock)
 		return -EINVAL;
+	/* Fast Open creates a full passive child before generating a SYN-ACK.
+	 * The saved SYN has already proved the exact nonce, tuple, ISN, namespace
+	 * and generation. Claim it once, never via an address/port lookup.
+	 */
+	if (!request.ticket.request_cookie) {
+		const struct vtep_socket_peer *gateway;
+
+		if (ctx->state != BPF_TCP_SYN_RECV || (ctx->skb_tcp_flags & 0x17) != 0x02 ||
+		    request.ticket.origin != VTEP_SOCKET_TUNNEL)
+			return -EPERM;
+		gateway = map_lookup_elem(&cilium_vtep_peers4, &request.ticket.peer);
+		if (!gateway || !(gateway->service_identity & VTEP_PEER_TFO))
+			return -EPERM;
+		live = map_lookup_elem(&cilium_vtep_admit4, &ticket_key);
+		if (!live || __sync_val_compare_and_swap(&live->request_cookie, 0,
+							 initial.socket_cookie))
+			return -EPERM;
+	}
 	initial.peer = request.ticket.peer;
 	initial.origin = request.ticket.origin;
 	if (!vtep_socket_publish4(sk, &initial))
@@ -407,6 +437,8 @@ static __always_inline int vtep_socket_sockops4(struct bpf_sock_ops *ctx)
 	 * Keys use never-reused admission/request cookies, not a reusable tuple.
 	 */
 	map_delete_elem(&cilium_vtep_admit4, &ticket_key);
+	if (!request.ticket.request_cookie)
+		return 0;
 	request_key.netns_cookie = netns;
 	request_key.token = request.ticket.request_cookie;
 	map_delete_elem(&cilium_vtep_req4, &request_key);
@@ -500,8 +532,14 @@ static __always_inline int vtep_socket_stamp_request4(struct __sk_buff *ctx, __u
 	if (!key.token || vtep_socket_reply4(ctx, netns, true, &peer) == VTEP_SOCKET_DROP)
 		return -EPERM;
 	request = map_lookup_elem(&cilium_vtep_req4, &key);
-	if (!request)
-		return -ENOENT;
+	if (!request) {
+		/* A Fast Open SYN-ACK carries the already-owned full child.
+		 * Leave its MAC alone; host egress must still prove ownership.
+		 */
+		struct bpf_sock *sk = ctx->sk;
+
+		return sk && sk_fullsock(sk) && peer ? 0 : -ENOENT;
+	}
 	vtep_socket_encode4(request->nonce, mac);
 	return ctx_store_bytes(ctx, ETH_ALEN, mac, sizeof(mac), 0);
 }

@@ -105,6 +105,7 @@ Only apply them with the patched agent and existing prerequisites above.
 | --- | --- | --- |
 | `serviceMapMax` | 4096 | 256–65536 entries in **each** non-evicting Service map. Resize only after draining and disabling with the old configuration. The schema records the size and restore checks both maps. |
 | `drainingPeers` | [] | List of exact configured peers. Roll the agent to stop new Service reservations and direct inbound SYN admissions. Existing bindings still forward. Remove from this list and restart to release the configuration hold. Manual holds are independent. |
+| `tcpFastOpen` | false | Experimental cookie-bearing Fast Open on direct IPv4 pod TCP only. Requires a TFO-enabled listener and kernel. |
 | `preserveClientIP` | false | TCP only. Translate the client port but retain its IPv4 address. Requires local backends only; a remote selection is rejected without retry. |
 | `udp` | false | IPv4 UDP LoadBalancer with a local backend only; no automatic expiry. Reserve UDP ports 10000–19999 on the router as well. |
 | `nodePort` | false | Allow routable NodePort entries in the Cilium LB map. Does not advertise node addresses. |
@@ -185,6 +186,30 @@ close paths can retain bindings until the operator drains the traffic and
 resets the runtime. Pressure fails closed when the maps fill. Bindings
 survive a compatible agent restart. Collection pauses during agent outages.
 
+## TCP Fast Open (lab only)
+
+Set `vtep.experimentalReturnAffinity.tcpFastOpen=true` (agent:
+`--vtep-tcp-fast-open=true`) before creating endpoints. Changing this
+permission requires a drain and disable. This does not enable kernel sysctls
+or listener options. Use replay-safe applications only. Limit testing to
+trusted direct IPv4 TCP pod traffic; Service NAT and cookieless early data
+are excluded. The initial data-free cookie request uses normal TCP admission.
+
+After policy, only a well-formed cookie option permits SYN payload admission.
+Linux decides whether the cookie is valid. For an early passive child, the
+sockops callback verifies the saved SYN ticket and claims it once for the
+child socket before the usual request-socket handoff. The full socket must
+retain ownership through egress. Missing proof drops replies; sockops cannot
+veto the kernel's delivery of data to an application on a storage failure.
+A rejected cookie can fall back to a normal handshake.
+
+Use the matching core object and live binary with
+`--live-test-run '^TestPrivilegedFastOpen$' --require-test TestPrivilegedFastOpen`.
+The test warms the Linux cookie cache separately on each gateway, verifies
+the accepted socket's owner, exchanges data, and checks TCP_INFO SYN-data
+acknowledgment over VXLAN and Geneve. Privileged execution remains pending;
+compilation and option-parser tests alone do not prove early delivery.
+
 ## Netkit L2 validation path
 
 Veth remains the reference. For a separate, disposable lab use
@@ -207,7 +232,7 @@ saved SYN metadata, policy, and restart on Netkit are unverified. Do not treat t
 | --- | --- |
 | Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, original client IP at remote backends, general NAT, remote or direct-pod UDP affinity, UDP NodePort/ClusterIP, SCTP and DSR |
 | Network integrations | Netkit L3, endpoint routes, IPv6, IPsec/WireGuard, proxies/ztunnel, ClusterMesh Service relays and peer failover |
-| TCP paths | Native/ordinary-cluster SYN-cookie handshakes, SYN payload/TFO and general socketless data/reset replies |
+| TCP paths | Native/ordinary-cluster SYN-cookie handshakes, Service and native SYN payloads, cookieless TFO and general socketless data/reset replies |
 | Packet forms/buffering | IP options/fragments and arbitrary neighbor buffering/cloning/offload combinations outside the reviewed proof path |
 | Tuple isolation | Direct delivery of simultaneous identical TCP tuples to one network namespace still requires separate tenant edges or other tuple separation. The Service SNAT path gives identical external tuples distinct backend source ports |
 | Unknown ownership | Drop without prefix/tuple-based fallback; unsupported paths or lost proof can fail connections |

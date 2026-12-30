@@ -22,7 +22,7 @@
   {{- if and .Values.vtep.experimentalReturnAffinity.clusterIP (not .Values.bpf.lbExternalClusterIP) }}
     {{- fail "VTEP ClusterIP requires bpf.lbExternalClusterIP=true" }}
   {{- end }}
-  {{- range $k := list "vtep-service-preserve-client-ip" "vtep-service-udp" "vtep-service-map-max" "vtep-service-node-port" "vtep-service-cluster-ip" "vtep-draining-peers" }}
+  {{- range $k := list "vtep-tcp-fast-open" "vtep-service-preserve-client-ip" "vtep-service-udp" "vtep-service-map-max" "vtep-service-node-port" "vtep-service-cluster-ip" "vtep-draining-peers" }}
     {{- if hasKey $.Values.extraConfig $k }}
       {{- fail (printf "configure %s via vtep.experimentalReturnAffinity" $k) }}
     {{- end }}

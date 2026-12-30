@@ -12,6 +12,8 @@
 #define VTEP_PEER_CLUSTERIP 0x400
 #define VTEP_PEER_UDP 0x800
 #define VTEP_PEER_PRESERVE 0x1000
+/* 0x2000 records a manual drain in the controller. */
+#define VTEP_PEER_TFO 0x4000
 
 struct vtep_socket_peer {
 	__u8 mac[6];
