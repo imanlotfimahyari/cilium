@@ -54,7 +54,7 @@ respective checkpoints.
 | Datapath | Direct-pod IPv4/TCP over VXLAN or Geneve. IPv4/TCP LoadBalancer VIPs over Geneve or VXLAN with `externalTrafficPolicy: Cluster`. Use IPv4 underlay, veth/TCX, BPF host routing and kube-proxy replacement. Disable DSR on both overlays |
 | Selection | Newly created eligible synchronous CNI endpoints; recreate existing pods to opt in; install hooks before listening |
 | Peers | Exact configured outer IP/tunnel MAC pairs; client ranges separate from node/pod/Service ranges; underlay must enforce trusted origins |
-| Configuration lifecycle | Startup-only flag; explicit agent rollout; peer admission can pause live via the agent shell or on restart via Helm; identity, MAC and address remain frozen; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
+| Configuration lifecycle | Startup-only flag; explicit agent rollout; peer admission can pause live via the agent shell or on restart via Helm; identity and address remain frozen; same-gateway MAC rotation requires both holds; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
 | State compatibility | Canonical map schema 10 and journal format 2. Drain and disable schema 9 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
 
 Exact peer matching relies on trusted underlay origins. Configure underlay
@@ -159,6 +159,25 @@ downgrade. A full disable removes pins. No cluster-wide transaction is implied.
 Packets already admitted may still complete. Status samples reverse reservations
 (including pending and quarantined entries), not sockets; counts can change
 during the scan. Verify workload drain separately. This does not migrate flows.
+
+### Same-gateway MAC rotation
+
+For a link address change on the **same trusted gateway**, keep the outer
+IP, tenant, client ranges, tunnel and permissions unchanged. Do not use
+this procedure for failover to a different gateway. Every existing reply
+uses the new MAC as soon as its node updates the pin.
+
+1. Manually drain the peer on every participating agent and verify the
+   hold. Quiesce traffic or keep both MACs reachable throughout the rollout.
+2. Keep the peer in `drainingPeers`, update its `vtep.mac` entry and roll
+   the agents. The controller checks both holds and journals the exact target
+   before changing pins. On interruption, retry with the same configuration.
+3. Check every agent and gateway before removing the Helm hold. Roll the
+   agents again, verify the manual hold persists, then resume on each node.
+   To revert a completed change, repeat with the previous MAC.
+
+This is a node-local transition. It does not coordinate the rollout, move
+connections or verify that two devices share connection state.
 
 ### Incomplete remote TCP closes
 

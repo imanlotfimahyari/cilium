@@ -66,6 +66,7 @@ type socketJournal struct {
 	Initialized bool
 	Disabled    bool
 	Peers       []Peer
+	PendingMAC  []Peer `json:",omitempty"`
 	Namespaces  map[uint64]membership
 	Retired     []cookieRange `json:",omitempty"`
 }

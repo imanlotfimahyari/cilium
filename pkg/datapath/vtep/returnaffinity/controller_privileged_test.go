@@ -213,8 +213,36 @@ func TestPrivilegedSocketControllerLifecycle(t *testing.T) {
 	}
 	ownerID := socketMapID(t, c.bundle.maps[SocketOwnerMap])
 	c.Close()
+	rotated := c.peers[0]
+	rotated.MAC[5]++
+	held := NewController(nil, c.cfg)
+	t.Cleanup(func() { held.Close() })
+	if err := held.ConfigurePeers([]Peer{rotated}); err != nil {
+		t.Fatal(err)
+	}
+	if err := held.ConfigureAdmission(4096, [][4]byte{addr}); err != nil {
+		t.Fatal(err)
+	}
+	if err := held.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if err := held.InitializeRuntime(spec); err != nil {
+		t.Fatal(err)
+	}
+	if _, rev, err := held.gateway("status", addr); err != nil {
+		t.Fatal(err)
+	} else {
+		rev.Close()
+	}
+	j, err := readJournal(c.cfg.Journal)
+	if err != nil || j.PendingMAC != nil || len(j.Peers) != 1 || j.Peers[0] != rotated {
+		t.Fatal("gateway rotation not committed", err)
+	}
+	held.Close()
 	restored := NewController(nil, c.cfg)
-	restored.ConfigurePeers(c.peers)
+	if err := restored.ConfigurePeers([]Peer{rotated}); err != nil {
+		t.Fatal(err)
+	}
 	t.Cleanup(func() { restored.Close() })
 	if err := restored.Start(); err != nil {
 		t.Fatal(err)

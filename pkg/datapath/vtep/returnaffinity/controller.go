@@ -13,7 +13,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -70,8 +69,48 @@ func (c *Controller) peerValue(p Peer) (v [8]byte) {
 	return v
 }
 
-// Do not repair a missing or altered authority on restart. Only the admission
-// bit may change, and the complete peer set is checked before any writes.
+// A MAC rotation keeps the same gateway, tenant and protocol permissions.
+// Require an explicit deployment hold as well as an existing manual hold.
+// If interrupted, only the journaled target can finish the transition.
+func (c *Controller) checkRotation(j socketJournal) error {
+	if len(j.Peers) != len(c.peers) || (j.PendingMAC != nil &&
+		(!slices.Equal(j.PendingMAC, c.peers) || slices.Equal(j.Peers, c.peers))) {
+		return fmt.Errorf("changed peer set or incomplete gateway MAC rotation")
+	}
+	for i, old := range j.Peers {
+		next := c.peers[i]
+		if old == next {
+			continue
+		}
+		old.MAC = next.MAC
+		if old != next || !j.Initialized || !c.draining[next.Address] {
+			return fmt.Errorf("exact VTEP peers changed; drain and disable before reconfiguration")
+		}
+	}
+	return nil
+}
+
+func (c *Controller) restorePeer(i int, got [8]byte) ([8]byte, error) {
+	old, next := c.journal.Peers[i], c.peers[i]
+	if old == next {
+		return c.admissionValue(next, got, "restore")
+	}
+	flags := binary.NativeEndian.Uint16(got[6:])
+	if flags&(peerManualDrain|peerDrain) != peerManualDrain|peerDrain {
+		return got, fmt.Errorf("gateway MAC rotation requires a pre-existing manual drain")
+	}
+	if c.journal.PendingMAC != nil && [6]byte(got[:6]) == next.MAC {
+		return c.admissionValue(next, got, "restore")
+	}
+	want, err := c.admissionValue(old, got, "restore")
+	if err != nil {
+		return got, err
+	}
+	copy(want[:6], next.MAC[:])
+	return want, nil
+}
+
+// Validate every pin before recording intent or updating any gateway.
 func (c *Controller) restoreAdmission() error {
 	ids := make(map[uint32]uint8)
 	for _, peer := range c.peers {
@@ -96,13 +135,13 @@ func (c *Controller) restoreAdmission() error {
 	}
 	m := c.bundle.maps[SocketPeerMap]
 	changes := make(map[uint32][8]byte)
-	for _, p := range c.peers {
+	for i, p := range c.peers {
 		key := binary.NativeEndian.Uint32(p.Address[:])
 		var got [8]byte
 		if err := m.Lookup(key, &got); err != nil {
 			return fmt.Errorf("missing pinned VTEP peer: %w", err)
 		}
-		want, err := c.admissionValue(p, got, "restore")
+		want, err := c.restorePeer(i, got)
 		if err != nil {
 			return err
 		}
@@ -127,6 +166,14 @@ func (c *Controller) restoreAdmission() error {
 	if count != len(c.peers) {
 		return fmt.Errorf("incomplete pinned VTEP peer set")
 	}
+	if !slices.Equal(c.journal.Peers, c.peers) && c.journal.PendingMAC == nil {
+		intent := c.journal
+		intent.PendingMAC = slices.Clone(c.peers)
+		if err := writeJournal(c.cfg.Journal, intent); err != nil {
+			return err
+		}
+		c.journal = intent
+	}
 	for _, drain := range []bool{true, false} {
 		for key, value := range changes {
 			if (binary.NativeEndian.Uint16(value[6:])&peerDrain != 0) == drain {
@@ -135,6 +182,14 @@ func (c *Controller) restoreAdmission() error {
 				}
 			}
 		}
+	}
+	if c.journal.PendingMAC != nil {
+		done := c.journal
+		done.Peers, done.PendingMAC = done.PendingMAC, nil
+		if err := writeJournal(c.cfg.Journal, done); err != nil {
+			return err
+		}
+		c.journal = done
 	}
 	return nil
 }
@@ -286,6 +341,7 @@ func (c *Controller) Start() (err error) {
 		if err := c.removeDrainedRuntime(); err != nil {
 			return err
 		}
+		j.PendingMAC = nil
 		j.Disabled, j.Initialized = true, false
 		if j.BootID != boot {
 			j.Namespaces = make(map[uint64]membership)
@@ -307,8 +363,10 @@ func (c *Controller) Start() (err error) {
 	if j.BootID != boot {
 		return fmt.Errorf("VTEP socket state belongs to a previous boot; drain and disable before recovery")
 	}
-	if !j.Disabled && !reflect.DeepEqual(j.Peers, c.peers) {
-		return fmt.Errorf("exact VTEP peers changed; drain and disable before reconfiguration")
+	if !j.Disabled {
+		if err := c.checkRotation(j); err != nil {
+			return err
+		}
 	}
 	if j.Disabled {
 		j.Peers, j.Disabled = c.peers, false

@@ -108,3 +108,46 @@ func TestRemoteUDPAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestHeldGatewayRotation(t *testing.T) {
+	old := Peer{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}, ServiceIdentity: 128}
+	next := old
+	next.MAC[1]++
+	c := &Controller{peers: []Peer{next}, journal: socketJournal{Initialized: true, Peers: []Peer{old}}}
+	if c.checkRotation(c.journal) == nil {
+		t.Fatal("missing configuration hold")
+	}
+	c.draining = map[[4]byte]bool{old.Address: true}
+	if err := c.checkRotation(c.journal); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := c.restorePeer(0, c.peerValue(old)); err == nil {
+		t.Fatal("missing manual hold")
+	}
+	held, err := c.admissionValue(old, c.peerValue(old), "drain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotated, err := c.restorePeer(0, held)
+	if err != nil || [6]byte(rotated[:6]) != next.MAC || [2]byte(rotated[6:]) != [2]byte(held[6:]) {
+		t.Fatal("rotation changed permission or hold", err)
+	}
+	if _, err := c.restorePeer(0, rotated); err == nil {
+		t.Fatal("unrecorded MAC accepted")
+	}
+	c.journal.PendingMAC = []Peer{next}
+	for _, pin := range [][8]byte{held, rotated} {
+		if got, err := c.restorePeer(0, pin); err != nil || got != rotated {
+			t.Fatal("interrupted rotation", err)
+		}
+	}
+	c.peers[0].MAC[1]++
+	if c.checkRotation(c.journal) == nil {
+		t.Fatal("retargeted pending rotation")
+	}
+	c.journal.PendingMAC = nil
+	c.peers[0].ServiceIdentity++
+	if c.checkRotation(c.journal) == nil {
+		t.Fatal("cross-tenant rotation")
+	}
+}
