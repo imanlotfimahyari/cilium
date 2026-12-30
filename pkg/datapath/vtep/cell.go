@@ -54,6 +54,9 @@ type vtepManagerParams struct {
 }
 
 func newVTEPManager(params vtepManagerParams) error {
+	if params.Config.VTEPServiceRemoteUDP && (!params.Config.VTEPServiceUDP || len(params.Config.VTEPServicePeerIdentities) == 0) {
+		return fmt.Errorf("vtep-service-remote-udp requires UDP and explicit tenant identities")
+	}
 	if params.Config.VTEPServiceUDPExpiry && !params.Config.VTEPServiceUDP {
 		return fmt.Errorf("vtep-service-udp-expiry requires vtep-service-udp")
 	}
@@ -73,6 +76,7 @@ func newVTEPManager(params vtepManagerParams) error {
 	if params.Affinity != nil {
 		peers := make([]returnaffinity.Peer, len(validatedConfig.vtepEndpoints))
 		for i, p := range validatedConfig.vtepEndpoints {
+			peers[i].RemoteUDP = params.Config.VTEPServiceRemoteUDP
 			if params.Config.VTEPServiceUDPExpiry {
 				peers[i].ServiceFlags |= returnaffinity.PeerUDPExpiry
 			}
@@ -217,6 +221,7 @@ type config struct {
 	VTEPCIDR                    []string
 	VTEPMAC                     []string
 	VTEPServicePeerIdentities   []string
+	VTEPServiceRemoteUDP        bool
 	VTEPServiceUDPExpiry        bool
 	VTEPTCPFastOpen             bool
 	VTEPServicePreserveClientIP bool
@@ -234,6 +239,7 @@ func (r config) Flags(flags *pflag.FlagSet) {
 	flags.StringSlice("vtep-mac", r.VTEPMAC, "List of VTEP MAC addresses for forwarding traffic outside the cluster")
 	flags.Uint32("vtep-service-map-max", r.VTEPServiceMapMax, "VTEP Service binding capacity per ingress node")
 	flags.StringSlice("vtep-draining-peers", r.VTEPDrainingPeers, "Exact VTEPs refusing new connections")
+	flags.Bool("vtep-service-remote-udp", false, "Relay UDP Services to remote backends with explicit tenant identities")
 	flags.Bool("vtep-service-udp-expiry", false, "Expire UDP reservations after five idle minutes and two minutes of quarantine")
 	flags.Bool("vtep-tcp-fast-open", false, "Allow cookie-bearing TCP Fast Open SYN data for IPv4 VTEP pods and Services")
 	flags.Bool("vtep-service-preserve-client-ip", false, "Preserve client IP for local IPv4 TCP Services; reserve translated port range")

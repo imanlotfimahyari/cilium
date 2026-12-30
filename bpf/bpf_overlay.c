@@ -260,7 +260,8 @@ overlay_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 ide
 	int l4_off = ETH_HLEN + ipv4_hdrlen(ip4);
 	int ret;
 
-	if (ip4->protocol != IPPROTO_TCP || ip4->daddr != CONFIG(router_ipv4).be32)
+	if ((ip4->protocol != IPPROTO_TCP && ip4->protocol != IPPROTO_UDP) ||
+	    ip4->daddr != CONFIG(router_ipv4).be32)
 		return CTX_ACT_OK;
 	if (ipfrag_is_fragment(fraginfo))
 		return DROP_FRAG_NOSUPPORT;
@@ -270,10 +271,13 @@ overlay_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 ide
 	reply = vtep_service_reply_key4(&tuple);
 	if (!vtep_service_port4(reply.router_port))
 		return CTX_ACT_OK;
-	if (ip4->ihl != 5)
-		return DROP_INVALID;
 
 	binding = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
+	/* Do not intercept ordinary UDP to unreserved router ports. */
+	if (ip4->protocol == IPPROTO_UDP && (!binding || binding->request.protocol != IPPROTO_UDP))
+		return CTX_ACT_OK;
+	if (ip4->ihl != 5)
+		return DROP_INVALID;
 	if (!binding || !binding->backend_node)
 		return DROP_NAT_NO_MAPPING;
 	if (ctx_get_tunnel_key(ctx, &tunnel, sizeof(tunnel), 0) < 0 ||

@@ -52,6 +52,15 @@ func serviceCases(t *testing.T, geneve, remote bool) {
 			localService(t, geneve, false, serviceFrontend{"UDP", 1<<5 | 1<<6, 1 << 11})
 		})
 	}
+	if remote {
+		for _, udp := range []serviceFrontend{
+			{"LoadBalancer", 1<<5 | 1<<6, 1 << 11},
+			{"NodePort", 1<<1 | 1<<6, 1<<9 | 1<<11 | 1<<15},
+			{"ClusterIP", 1 << 6, 1<<10 | 1<<11 | 1<<15},
+		} {
+			t.Run("UDP-"+udp.name, func(t *testing.T) { remoteService(t, geneve, false, udp) })
+		}
+	}
 	for _, frontend := range []serviceFrontend{
 		{"FastOpen", 1<<5 | 1<<6, 1 << 14},
 		{"LoadBalancer", 1<<5 | 1<<6, 0},
@@ -130,7 +139,11 @@ func remoteService(t *testing.T, geneve, cookies bool, frontend serviceFrontend)
 	putServiceIPCache(t, backendOverlay, router, entryPeer, 6)
 	putServiceIPCache(t, backend.collection, router, entryPeer, 6) // remote-node
 	vip := netip.MustParseAddr("203.0.113.200")
-	putService(t, u8proto.TCP, frontend.flags, ingressOverlay, vip, 8443, backendIP.As4())
+	proto := u8proto.TCP
+	if frontend.permission&(1<<11) != 0 {
+		proto = u8proto.UDP
+	}
+	putService(t, proto, frontend.flags, ingressOverlay, vip, 8443, backendIP.As4())
 	exerciseService(t, cookies, frontend, entry, backend, ingressOverlay, backendOverlay, router, vip)
 }
 
@@ -185,9 +198,13 @@ func checkServicePeers(t *testing.T, frontend serviceFrontend, entry, backend *h
 		Port                uint16
 	}
 	servicePolicy := [2]policyKey{{Prefix: 40, Identity: 128}, {Prefix: 40, Identity: 129}}
+	permissions := uint8(1)
+	if entry != backend && frontend.permission&(1<<11) != 0 {
+		permissions = 3
+	}
 	for i, key := range servicePolicy {
 		for _, collection := range []*ebpf.Collection{entryOverlay, backendOverlay} {
-			if err := collection.Maps["cilium_vtep_svc_ids"].Update(key.Identity, uint8(1), ebpf.UpdateAny); err != nil {
+			if err := collection.Maps["cilium_vtep_svc_ids"].Update(key.Identity, permissions, ebpf.UpdateAny); err != nil {
 				t.Fatal(err)
 			}
 			var value [8]byte
@@ -202,7 +219,7 @@ func checkServicePeers(t *testing.T, frontend serviceFrontend, entry, backend *h
 		}
 	}
 	if frontend.permission&(1<<11) != 0 {
-		checkLocalUDP(t, entry, entryOverlay, router, vip)
+		checkServiceUDP(t, entry, backend, entryOverlay, backendOverlay, router, vip)
 		return
 	}
 	if frontend.name == "FastOpen" {
@@ -498,7 +515,7 @@ func attachServiceOverlay(t *testing.T, f *handoffFixture, router netip.Addr, ge
 		}
 	}
 	replacements := make(map[string]*ebpf.Map)
-	for _, name := range []string{"cilium_vtep_map", "cilium_vtep_peers4", "cilium_vtep_svc_fwd4", "cilium_vtep_svc_rev4", "vtep_events"} {
+	for _, name := range []string{"cilium_vtep_map", "cilium_vtep_peers4", "cilium_vtep_svc_fwd4", "cilium_vtep_svc_rev4", "cilium_vtep_svc_ids", "vtep_events"} {
 		replacements[name] = f.collection.Maps[name]
 	}
 	overlay, commit, err := bpf.LoadCollection(slog.New(slog.NewTextHandler(io.Discard, nil)), spec,
@@ -548,12 +565,12 @@ func putService(t *testing.T, proto u8proto.U8proto, lbFlags uint8, overlay *ebp
 
 // Both network namespaces send from the same IP:port. A connected UDP
 // socket also rejects a reply whose source has not been restored to the VIP.
-func checkLocalUDP(t *testing.T, f *handoffFixture, overlay *ebpf.Collection, router, vip netip.Addr) {
+func checkServiceUDP(t *testing.T, f, backend *handoffFixture, overlay, backendOverlay *ebpf.Collection, router, vip netip.Addr) {
 	t.Helper()
 	var server *net.UDPConn
-	if err := f.podNS.Do(func() error {
+	if err := backend.podNS.Do(func() error {
 		var err error
-		server, err = net.ListenUDP("udp4", &net.UDPAddr{IP: f.pod.ip, Port: 8080})
+		server, err = net.ListenUDP("udp4", &net.UDPAddr{IP: backend.pod.ip, Port: 8080})
 		return err
 	}); err != nil {
 		t.Fatal(err)
@@ -600,6 +617,31 @@ func checkLocalUDP(t *testing.T, f *handoffFixture, overlay *ebpf.Collection, ro
 	first := exchange(a, 1)
 	if exchange(b, 3) == first {
 		t.Fatal("UDP tenants shared a translated tuple")
+	}
+	if f != backend {
+		// Revoking either side must block delivery even for a cached tuple.
+		for _, side := range []*ebpf.Collection{backendOverlay, overlay} {
+			ids := side.Maps["cilium_vtep_svc_ids"]
+			if err := ids.Update(uint32(128), uint8(1), ebpf.UpdateExist); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := a.Write([]byte{9}); err != nil {
+				t.Fatal(err)
+			}
+			if err := server.SetReadDeadline(time.Now().Add(500 * time.Millisecond)); err != nil {
+				t.Fatal(err)
+			}
+			var buf [8]byte
+			if _, _, err := server.ReadFromUDP(buf[:]); !errors.Is(err, os.ErrDeadlineExceeded) {
+				t.Fatalf("remote UDP delivered without permission: %v", err)
+			}
+			if err := ids.Update(uint32(128), uint8(3), ebpf.UpdateExist); err != nil {
+				t.Fatal(err)
+			}
+			if exchange(a, 10) != first {
+				t.Fatal("permission check replaced reservation")
+			}
+		}
 	}
 	peers := overlay.Maps["cilium_vtep_peers4"]
 	k := wireIP(f.under[0].ip)

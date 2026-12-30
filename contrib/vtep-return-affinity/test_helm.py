@@ -100,6 +100,12 @@ class HelmAffinityTests(unittest.TestCase):
         self.assertEqual(config["vtep-service-preserve-client-ip"], "false")
         self.assertEqual(config["vtep-tcp-fast-open"], "false")
         self.assertNotIn("fixed-identity-mapping", config)
+        self.assertEqual(config["vtep-service-remote-udp"], "false")
+        opts = values["vtep"]["experimentalReturnAffinity"]
+        opts.update(remoteUDP=True)
+        self.assertIn("remoteUDP requires", self.render(values, check=False).stderr)
+        opts.update(udp=True)
+        self.assertEqual(yaml.safe_load(self.render(values).stdout)["data"]["vtep-service-remote-udp"], "true")
         result = self.render(values | {"loadBalancer": {"mode": "dsr"}}, check=False)
         self.assertNotEqual(result.returncode, 0)
         self.assertIn("requires DSR to be disabled", result.stderr)

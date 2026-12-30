@@ -2297,6 +2297,9 @@ nodeport_vtep_service4(struct __ctx_buff *ctx, const struct vtep_service_request
 	if (!external)
 		return DROP_NO_TUNNEL_ENDPOINT;
 
+	if (backend_node && request->protocol == IPPROTO_UDP && !vtep_remote_udp4(external))
+		return DROP_INVALID_IDENTITY;
+
 	ret = vtep_service_snat_request4(ctx, request, l4_off, tcp_len, backend_node);
 	if (IS_ERR(ret))
 		return ret;
@@ -2311,7 +2314,7 @@ nodeport_vtep_service4(struct __ctx_buff *ctx, const struct vtep_service_request
 	struct ipv4_ct_tuple tuple = {
 		.saddr = CONFIG(router_ipv4).be32,
 		.daddr = request->backend,
-		.nexthdr = IPPROTO_TCP,
+		.nexthdr = request->protocol,
 		.sport = request->backend_port,
 		.dport = request->client_port,
 	};
@@ -2516,7 +2519,7 @@ static __always_inline int nodeport_svc_lb4(struct __ctx_buff *ctx,
 		if (vtep_request.peer) {
 			if (IS_ERR(ret) || cluster_id)
 				return IS_ERR(ret) ? ret : DROP_INVALID_CLUSTER_ID;
-			if ((vtep_request.protocol == IPPROTO_UDP || vtep_request.preserve) && !backend_local)
+			if (vtep_request.preserve && !backend_local)
 				return DROP_NO_TUNNEL_ENDPOINT;
 			vtep_request.backend = tuple->daddr;
 			vtep_request.backend_port = tuple->sport;

@@ -63,6 +63,20 @@ static __always_inline __u32 vtep_service_peer_identity4(const struct vtep_socke
 	return id ? id : WORLD_ID;
 }
 
+/* Only explicitly assigned tenants may relay UDP. Both nodes check
+ * the pinned permission independently, never a flag from the packet.
+ */
+static __always_inline bool vtep_remote_udp4(const struct vtep_socket_peer *peer)
+{
+	__u32 id = vtep_service_peer_identity4(peer);
+	const __u8 *permission;
+
+	if (id == WORLD_ID || !(peer->service_identity & VTEP_PEER_UDP))
+		return false;
+	permission = map_lookup_elem(&cilium_vtep_svc_ids, &id);
+	return permission && *permission == 3;
+}
+
 static __always_inline struct vtep_service_relay_opt
 vtep_service_relay_opt4(__be32 external_peer, __u32 identity)
 {
@@ -92,7 +106,8 @@ vtep_vxlan_relay4(struct __ctx_buff *ctx, const struct iphdr *ip4)
 	__be32 peer, node;
 	__be16 port;
 
-	if (ip4->protocol != IPPROTO_TCP || ip4->saddr == CONFIG(router_ipv4).be32)
+	if ((ip4->protocol != IPPROTO_TCP && ip4->protocol != IPPROTO_UDP) ||
+	    ip4->saddr == CONFIG(router_ipv4).be32)
 		return CTX_ACT_OK;
 	info = lookup_ip4_remote_endpoint(ip4->saddr, 0);
 	if (!info || !identity_is_remote_node(info->sec_identity) || !info->flag_has_tunnel_ep)
@@ -179,8 +194,8 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 
 	local = local_marker || ip4->saddr == CONFIG(router_ipv4).be32;
 	if (ip4->protocol != IPPROTO_TCP &&
-	    !(ip4->protocol == IPPROTO_UDP && local &&
-	      ctx_load_meta(ctx, CB_3) == VTEP_SERVICE_LOCAL_DELIVERY))
+	    !(ip4->protocol == IPPROTO_UDP && (local_marker ||
+	      (!local && from_tunnel && *identity == WORLD_ID))))
 		return CTX_ACT_OK;
 	info = lookup_ip4_remote_endpoint(ip4->saddr, 0);
 	if (!local && (!info || !info->flag_has_tunnel_ep ||
@@ -218,6 +233,11 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 		if (map_lookup_elem(&cilium_vtep_peers4, &peer) ||
 		    !vtep_service_relay4(ctx, ip4->saddr, peer, identity, external_peer))
 			return DROP_INVALID_IDENTITY;
+		if (ip4->protocol == IPPROTO_UDP) {
+			external = map_lookup_elem(&cilium_vtep_peers4, external_peer);
+			if (!external || !vtep_remote_udp4(external))
+				return DROP_INVALID_IDENTITY;
+		}
 		ctx_store_meta(ctx, CB_3, VTEP_SERVICE_REMOTE_DELIVERY);
 		return CTX_ACT_OK;
 	}
@@ -358,7 +378,7 @@ vtep_service_snat_request4(struct __ctx_buff *ctx, const struct vtep_service_req
 	if (request->protocol == IPPROTO_UDP) {
 		struct udphdr udp;
 
-		if (backend_node || tcp_len < (int)sizeof(udp) ||
+		if (tcp_len < (int)sizeof(udp) ||
 		    ctx_load_bytes(ctx, l4_off, &udp, sizeof(udp)) < 0 ||
 		    bpf_ntohs(udp.len) != tcp_len)
 			return DROP_INVALID;
@@ -427,7 +447,8 @@ vtep_service_reverse4(struct __ctx_buff *ctx, struct ipv4_ct_tuple *tuple,
 	if (tuple->nexthdr == IPPROTO_UDP) {
 		struct udphdr udp;
 
-		if (binding->backend_node || !(destination->service_identity & VTEP_PEER_UDP) ||
+		if ((binding->backend_node && !vtep_remote_udp4(destination)) ||
+		    !(destination->service_identity & VTEP_PEER_UDP) ||
 		    tcp_len < (int)sizeof(udp) || ctx_load_bytes(ctx, l4_off, &udp, sizeof(udp)) < 0 ||
 		    bpf_ntohs(udp.len) != tcp_len || !vtep_udp_touch4(binding))
 			return DROP_INVALID;

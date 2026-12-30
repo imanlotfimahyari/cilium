@@ -7923,6 +7923,7 @@
           "$comment": "This file was not reviewed by a human before submission.",
           "properties": {
             "udp": {"type": "boolean"},
+            "remoteUDP": {"type": "boolean"},
             "udpExpiry": {"type": "boolean"},
             "tcpFastOpen": {"type": "boolean"},
             "preserveClientIP": {"type": "boolean"},

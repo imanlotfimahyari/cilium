@@ -73,6 +73,27 @@ func (c *Controller) peerValue(p Peer) (v [8]byte) {
 // Do not repair a missing or altered authority on restart. Only the admission
 // bit may change, and the complete peer set is checked before any writes.
 func (c *Controller) restoreAdmission() error {
+	ids := make(map[uint32]uint8)
+	for _, peer := range c.peers {
+		if peer.ServiceIdentity != 0 {
+			ids[uint32(peer.ServiceIdentity)] = peer.servicePermissions()
+		}
+	}
+	var id uint32
+	var permission uint8
+	pinned := c.bundle.maps[ServiceIdentityMap].Iterate()
+	for pinned.Next(&id, &permission) {
+		if expected, ok := ids[id]; !ok || permission != expected {
+			return fmt.Errorf("unexpected pinned Service tenant or permission")
+		}
+		delete(ids, id)
+	}
+	if err := pinned.Err(); err != nil {
+		return err
+	}
+	if len(ids) != 0 {
+		return fmt.Errorf("missing pinned Service tenant")
+	}
 	m := c.bundle.maps[SocketPeerMap]
 	changes := make(map[uint32][8]byte)
 	for _, p := range c.peers {
@@ -187,6 +208,12 @@ func (c *Controller) ConfigurePeers(peers []Peer) error {
 	peers = slices.Clone(peers)
 	slices.SortFunc(peers, func(a, b Peer) int { return bytes.Compare(a.Address[:], b.Address[:]) })
 	for i, p := range peers {
+		if p.RemoteUDP && (p.ServiceFlags&PeerUDP == 0 || p.ServiceIdentity < 128) {
+			return fmt.Errorf("remote UDP requires UDP and a tenant identity")
+		}
+		if p.RemoteUDP != peers[0].RemoteUDP {
+			return fmt.Errorf("inconsistent remote UDP permissions")
+		}
 		if p.ServiceIdentity > 255 || p.ServiceFlags & ^(PeerNodePort|PeerClusterIP|PeerUDP|PeerPreserve|PeerTFO|PeerUDPExpiry) != 0 || (p.ServiceFlags&PeerUDPExpiry != 0 && p.ServiceFlags&PeerUDP == 0) || p.Address == [4]byte{} || p.MAC == [6]byte{} || p.MAC[0]&1 != 0 ||
 			(i > 0 && p.Address == peers[i-1].Address) {
 			return fmt.Errorf("invalid or ambiguous exact VTEP peer")
@@ -373,7 +400,7 @@ func (c *Controller) InitializeRuntime(spec *ebpf.CollectionSpec) (err error) {
 		for _, p := range c.peers {
 			value := c.peerValue(p)
 			if p.ServiceIdentity != 0 {
-				if err := c.bundle.maps[ServiceIdentityMap].Update(uint32(p.ServiceIdentity), uint8(1), ebpf.UpdateAny); err != nil {
+				if err := c.bundle.maps[ServiceIdentityMap].Update(uint32(p.ServiceIdentity), p.servicePermissions(), ebpf.UpdateAny); err != nil {
 					return err
 				}
 			}
@@ -726,4 +753,11 @@ func drained(m membership) error {
 		return err
 	}
 	return nil
+}
+
+func (p Peer) servicePermissions() uint8 {
+	if p.RemoteUDP {
+		return 3 // tenant membership plus remote UDP
+	}
+	return 1
 }

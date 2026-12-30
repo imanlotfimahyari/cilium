@@ -92,3 +92,19 @@ func TestRetirementRequest(t *testing.T) {
 		}
 	}
 }
+
+func TestRemoteUDPAdmission(t *testing.T) {
+	p := Peer{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}, RemoteUDP: true}
+	for _, tc := range []struct {
+		id, flags uint16
+		allowed   bool
+	}{
+		{0, PeerUDP, false}, {128, 0, false}, {128, PeerUDP, true},
+	} {
+		var c Controller
+		p.ServiceIdentity, p.ServiceFlags = tc.id, tc.flags
+		if err := c.ConfigurePeers([]Peer{p}); (err == nil) != tc.allowed {
+			t.Fatalf("case %+v: %v", tc, err)
+		}
+	}
+}

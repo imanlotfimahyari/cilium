@@ -25,7 +25,7 @@ This is an experimental, default-off personal-fork feature.
 | Geneve to a TCP LoadBalancer VIP with a remote backend | The ingress node relays the translated traffic with verified external-peer metadata. The backend replies through the same ingress node | Two-node Linux Geneve fixture with real tunnel packets and Cilium endpoint policy |
 | VXLAN to an IPv4/TCP LoadBalancer VIP | Local reverse NAT or remote relay via the ingress node; SNAT and Cluster traffic policy required | Implemented, privileged local and remote tests pending |
 | Routable NodePort and ClusterIP | Separate opt-ins; IPv4 TCP, Cluster traffic policy and normal routability checks only | Synthetic frontend fixtures added; real reconciler, policy and network tests pending |
-| Local IPv4 UDP LoadBalancer, NodePort and routable ClusterIP | Opt-in with protocol-specific forward keys, exclusive router ports, policy and reply CT validation | Two-peer VXLAN and Geneve tests added, kernel runs pending |
+| Local and remote IPv4 UDP LoadBalancer, NodePort and routable ClusterIP | Opt-in with protocol-specific forward keys, exclusive router ports, policy and local reply CT validation; remote replies require trusted backend node and IP cache identity | Two-peer VXLAN and Geneve tests added, kernel runs pending |
 | Service SYN cookies | Exact peer and Service origin checked at issuance, ACK, child and reply on both overlays | Forced-cookie tests added, kernel and restart runs pending |
 | Service tenant ingress policy | Optional user-reserved Cilium policy identity per exact peer, applied after local binding or remote relay verification | Isolated packet fixtures cover overlapping client tuples and per-tenant policy denial. Kubernetes policy selector deployment is pending |
 | Service binding reclamation | Collector removes unanswered SYNs, unconfirmed SYN-ACKs and completed FIN exchanges or verified local socket closes after a 120-second quiet period. Active bindings have no idle eviction | Isolated fixtures exercise both eligible states and preserve active traffic. Production churn and delayed-packet bounds remain unmeasured |
@@ -107,8 +107,9 @@ Only apply them with the patched agent and existing prerequisites above.
 | `drainingPeers` | [] | List of exact configured peers. Roll the agent to stop new Service reservations and direct inbound SYN admissions. Existing bindings still forward. Remove from this list and restart to release the configuration hold. Manual holds are independent. |
 | `tcpFastOpen` | false | Experimental cookie-bearing Fast Open on direct IPv4 pod and Service TCP. Requires a TFO-enabled listener and kernel. |
 | `preserveClientIP` | false | TCP only. Translate the client port but retain its IPv4 address. Requires local backends only; a remote selection is rejected without retry. |
+| `remoteUDP` | false | Requires `udp=true` and explicit `extraConfig.vtep-service-peer-identities` on all nodes. No fallback to a local backend. |
 | `udpExpiry` | false | Optional bounded UDP idle reclamation; see delayed reply restrictions below. |
-| `udp` | false | IPv4 UDP Services with local backends only. NodePort and ClusterIP also require their frontend switches. Reserve UDP ports 10000–19999 on the router as well. |
+| `udp` | false | IPv4 UDP Services with local backends by default. NodePort and ClusterIP also require their frontend switches. Reserve UDP ports 10000–19999 on the router as well. |
 | `nodePort` | false | Allow routable NodePort entries in the Cilium LB map. Does not advertise node addresses. |
 | `clusterIP` | false | Only externally routable ClusterIP entries. Requires `bpf.lbExternalClusterIP=true`, which also affects ordinary external traffic cluster-wide. Do not enable solely for a tenant without assessing that exposure. |
 
@@ -130,10 +131,15 @@ a different flow. This is not a guarantee of application-level isolation.
 With default retention, each distinct translated UDP request, even
 one denied later by backend policy, can reserve one slot in both shared maps
 until drain and disable. High source-port churn can therefore exhaust TCP
-admission too. Use only bounded, trusted lab workloads. A remote backend
-selection is rejected, not retried locally. Use a single ingress node with
-only local backends. UDP requires an existing reply CT verdict, an exact
-port reservation and matching protocol. It does not use TCP socket ownership.
+admission too. Use only bounded, trusted lab workloads. With remote UDP off, a remote selection is rejected without retry.
+With it on, reserve UDP ports 10000–19999 on each ingress router and use
+the same tenant assignments and version on both nodes. Ingress translates
+the source to its router IP. The backend checks the relay and tenant before
+policy. Replies must return through the ingress node; it checks the backend
+IP, tunnel endpoint, security identity, protocol and exact port reservation.
+The remote path trusts backend nodes: it cannot prove the identity of an
+individual UDP socket. Local replies additionally require a CT reply verdict.
+Do not enable on a mixed-version cluster or with untrusted nodes.
 Stop senders and drain delayed datagrams before resetting state.
 
 ### Live gateway admission
@@ -239,7 +245,7 @@ saved SYN metadata, policy, and restart on Netkit are unverified. Do not treat t
 
 | Area | Limit |
 | --- | --- |
-| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, original client IP at remote backends, general NAT, remote or direct-pod UDP affinity, SCTP and DSR |
+| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, original client IP at remote backends, general NAT, direct-pod UDP affinity, SCTP and DSR |
 | Network integrations | Netkit L3, endpoint routes, IPv6, IPsec/WireGuard, proxies/ztunnel, ClusterMesh Service relays and peer failover |
 | TCP paths | Native/ordinary-cluster SYN-cookie handshakes, native SYN payloads, cookieless TFO and general socketless data/reset replies |
 | Packet forms/buffering | IP options/fragments and arbitrary neighbor buffering/cloning/offload combinations outside the reviewed proof path |
