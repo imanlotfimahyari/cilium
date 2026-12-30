@@ -11,7 +11,7 @@ only their named checkpoints.
 Integration snapshot: upstream `a6620aa8fede33c2e245ab3d35f39b992047518a`,
 29 December 2026, on `experimental/vtep-return-affinity-lab-v29`.
 Earlier Geneve packet evidence is from isolated Debian and AL2023 VM fixtures.
-Schema 11 separates relay slots from local tenant policy IDs. Re-run all packet cases
+Schema 12 records the expected backend acknowledgment as well as local tenant policy IDs. Re-run all packet cases
 before using this revision; prior results are not validation of the new paths.
 This is an experimental, default-off personal-fork feature.
 
@@ -56,7 +56,7 @@ respective checkpoints.
 | Selection | Newly created eligible synchronous CNI endpoints; recreate existing pods to opt in; install hooks before listening |
 | Peers | Exact configured outer IP/tunnel MAC pairs; client ranges separate from node/pod/Service ranges; underlay must enforce trusted origins |
 | Configuration lifecycle | Startup-only flag; explicit agent rollout; peer admission can pause live via the agent shell or on restart via Helm; identity and address remain frozen; same-gateway MAC rotation requires both holds; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
-| State compatibility | Canonical map schema 11 and journal format 2. Drain and disable schema 10 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
+| State compatibility | Canonical map schema 12 and journal format 2. Drain and disable schema 11 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
 
 Exact peer matching relies on trusted underlay origins. Configure underlay
 source enforcement for the admitted external endpoints and cluster node peers.
@@ -258,8 +258,12 @@ The client port still changes. Test policy and application attribution before us
 The switch affects all participating gateways; drain before changing it.
 
 For TCP, an unanswered SYN or SYN-ACK expires after 120 seconds of quiet.
-The first client ACK at the expected sequence stops that expiry. This is
-conservative tracking, not proof the backend accepted the ACK. On
+For an ordinary handshake or Fast Open fallback, the client must send
+the expected sequence **and** acknowledge the first observed backend SYN-ACK
+exactly. Wrong ACKs and conflicting SYN-ACKs do not extend the deadline.
+A changed SYN-cookie sequence may therefore require a fresh connection.
+A fully accepted Fast Open SYN uses the separate early-child path below.
+These checks do not prove that the backend received the final ACK. On
 an established flow, either both acknowledged FINs or a local kernel TCP_CLOSE
 event for the exact recorded passive child starts 120 seconds of quiet before releasing the pair. Within quarantine,
 matching retransmissions can extend the deadline. A new lifetime accepts a

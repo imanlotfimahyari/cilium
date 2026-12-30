@@ -43,7 +43,7 @@ reservation, capacity bound and upgrade steps are in [SUPPORT.md](SUPPORT.md).
 
 To allocate node-local policy identities instead of consuming reserved IDs,
 use the following Helm mapping and match the label `vtep:tenant=vtep-tenant-a`
-for tenant A. Slot numbers must match on every node. This requires schema 11;
+for tenant A. Slot numbers must match on every node. This revision uses schema 12;
 see [SUPPORT.md](SUPPORT.md) for migration and pending validation.
 
 ```yaml

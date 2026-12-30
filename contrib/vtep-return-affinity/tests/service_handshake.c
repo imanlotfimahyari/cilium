@@ -45,6 +45,14 @@ int main(void)
 	assert(vtep_service_track4(&binding, &synack, 20, true));
 	assert(binding.lifecycle > pending);
 	assert(!vtep_service_track4(&binding, &rst, 20, false));
+	pending = binding.lifecycle;
+	assert(!vtep_service_track4(&binding, &ack, 20, false));
+	assert(binding.lifecycle == pending);
+	synack.seq = 15;
+	assert(!vtep_service_track4(&binding, &synack, 20, true));
+	assert(binding.lifecycle == pending);
+	synack.seq = 0;
+	ack.ack_seq = 1;
 	ack.seq++;
 	assert(!vtep_service_track4(&binding, &ack, 20, false));
 	assert(binding.lifecycle & VTEP_SERVICE_SYNACK);
@@ -91,7 +99,7 @@ int main(void)
 	now += 100;
 	assert(vtep_service_track4(&remote, &server, 22, true));
 	assert(remote.lifecycle == now + VTEP_SERVICE_QUIET_NS);
-	struct vtep_service_binding4 fast = {.client_isn = 8, .syn_bytes = 4,
+	struct vtep_service_binding4 fast = {.client_isn = 8, .handshake = 4,
 					     .lifecycle = VTEP_SERVICE_OPENING | 100};
 	struct tcphdr early = {.syn = 1, .doff = 5, .seq = 8};
 	struct tcphdr response = {.syn = 1, .ack = 1, .doff = 5, .ack_seq = 12};
@@ -110,12 +118,23 @@ int main(void)
 	assert(vtep_service_child4(&fast, 42, true));
 	fast.lifecycle = VTEP_SERVICE_OPENING | 100;
 	fast.socket_cookie = 0;
+	fast.handshake = 4;
 	response.ack_seq = 9;
 	assert(vtep_service_track4(&fast, &response, 20, true));
 	assert(fast.lifecycle & VTEP_SERVICE_SYNACK);
 	ack.seq = 9;
+	ack.ack_seq = 1;
 	assert(vtep_service_track4(&fast, &ack, 20, false));
 	assert(!fast.lifecycle);
+
+	struct vtep_service_binding4 wrapped = {.client_isn = 8, .lifecycle = VTEP_SERVICE_OPENING | 100};
+
+	response.seq = UINT32_MAX;
+	assert(vtep_service_track4(&wrapped, &response, 20, true));
+	assert(!vtep_service_track4(&wrapped, &ack, 20, false));
+	ack.ack_seq = 0;
+	assert(vtep_service_track4(&wrapped, &ack, 20, false));
+	assert(!wrapped.lifecycle);
 
 	struct vtep_service_binding4 udp = {};
 

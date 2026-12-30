@@ -52,7 +52,7 @@ The diagnostic does not itself add packet-path counters or change schemas.
 
 ## Map review
 
-Schema 11 has 18 BPF maps plus one schema marker. All bounded transient ownership/proof maps are
+Schema 12 has 18 BPF maps plus one schema marker. All bounded transient ownership/proof maps are
 non-evicting hashes. Full capacity rejects new work; it must not retarget or
 evict surviving authority. These entry limits are not total kernel memory bounds.
 

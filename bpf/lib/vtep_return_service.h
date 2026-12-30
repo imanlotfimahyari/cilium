@@ -303,7 +303,7 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 			.request = *request,
 			.backend_node = backend_node,
 			.client_isn = tcp->seq,
-			.syn_bytes = request->protocol == IPPROTO_TCP ? (__u32)(tcp_len - tcp->doff * 4) : 0,
+			.handshake = request->protocol == IPPROTO_TCP ? (__u32)(tcp_len - tcp->doff * 4) : 0,
 			.lifecycle = request->protocol == IPPROTO_UDP ? 0 :
 				     VTEP_SERVICE_OPENING | vtep_service_deadline4(),
 		};

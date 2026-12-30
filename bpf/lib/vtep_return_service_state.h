@@ -6,6 +6,7 @@
 
 #include "vtep_return_service_maps.h"
 
+#define VTEP_SERVICE_ACK_VALID (1ULL << 63)
 #define VTEP_SERVICE_OPENING (1ULL << 63)
 /* A SYN-ACK alone proves no client received it. Keep a reclaimable
  * deadline until the first client ACK reaches the ingress node.
@@ -39,7 +40,7 @@ vtep_service_child4(struct vtep_service_binding4 *binding, __u64 cookie, bool cl
 
 	/* Linux publishes a Fast Open child before sending its SYN-ACK. */
 	if (!cookie || binding->backend_node ||
-	    (state && !(binding->syn_bytes && (state & VTEP_SERVICE_PENDING))))
+	    (state && !((__u16)binding->handshake && (state & VTEP_SERVICE_PENDING))))
 		return false;
 	if (!closing)
 		return !__sync_val_compare_and_swap(&binding->socket_cookie, 0, cookie);
@@ -79,7 +80,8 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 	__u16 header_len = tcp->doff * 4;
 	__u32 ack = bpf_ntohl(tcp->ack_seq);
 	__u32 first = bpf_ntohl(binding->client_isn) + 1;
-	bool accepted = binding->syn_bytes && ack == first + binding->syn_bytes;
+	__u16 offered = (__u16)binding->handshake;
+	bool accepted = offered && ack == first + offered;
 
 	if (state == VTEP_SERVICE_COLLECTING || state == VTEP_SERVICE_RETRY_REVERSE ||
 	    header_len < sizeof(*tcp) ||
@@ -91,7 +93,7 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 	if (tcp->syn && (tcp->fin || tcp->rst ||
 			 (reply ? (!tcp->ack || (ack != first && !accepted)) :
 			  (tcp->ack || tcp->seq != binding->client_isn ||
-			   (header_len != tcp_len && (__u32)(tcp_len - header_len) != binding->syn_bytes)))))
+			   (header_len != tcp_len && (__u32)(tcp_len - header_len) != offered)))))
 		return false;
 
 	if (state & VTEP_SERVICE_PENDING) {
@@ -100,6 +102,18 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 		if (tcp->syn) {
 			__u64 phase = reply ? VTEP_SERVICE_SYNACK : (state & VTEP_SERVICE_PENDING);
 
+			/* Bind the final ACK to this backend SYN-ACK before
+			 * publishing the phase. Conflicting retransmissions must
+			 * not replace the first proof. Neither ISN is a sentinel.
+			 */
+			if (reply) {
+				__u32 end = bpf_ntohl(tcp->seq) + 1 + (__u32)(tcp_len - header_len);
+				__u64 proof = VTEP_SERVICE_ACK_VALID | ((__u64)end << 16) | offered;
+
+				old = __sync_val_compare_and_swap(&binding->handshake, offered, proof);
+				if (old != offered && old != proof)
+					return false;
+			}
 			/* A backend acknowledging the entire SYN payload has
 			 * already created the child. Do not expire it as half-open.
 			 * An ISN+1 ACK uses the ordinary fallback handshake.
@@ -109,7 +123,8 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 			return old == state || !old;
 		}
 		if (!(state & VTEP_SERVICE_SYNACK) || reply || !tcp->ack || tcp->rst ||
-		    bpf_ntohl(tcp->seq) != bpf_ntohl(binding->client_isn) + 1)
+		    bpf_ntohl(tcp->seq) != first ||
+		    binding->handshake != (VTEP_SERVICE_ACK_VALID | ((__u64)ack << 16) | offered))
 			return false;
 		old = __sync_val_compare_and_swap(&binding->lifecycle, state, 0);
 		if (old && old != state)
