@@ -151,3 +151,27 @@ func TestHeldGatewayRotation(t *testing.T) {
 		t.Fatal("cross-tenant rotation")
 	}
 }
+
+func TestRemoteUDPQuarantineRequest(t *testing.T) {
+	r, err := retirementRequest([]string{"192.0.2.1", "192.0.2.2", "192.0.2.3", "confirm-udp-retired"})
+	if err != nil || [4]byte(r[20:24]) != [4]byte{} || [4]byte(r[32:36]) != [4]byte{192, 0, 2, 2} {
+		t.Fatal("UDP retirement must not authorize TCP", err)
+	}
+}
+
+func TestIncompleteRemoteClose(t *testing.T) {
+	var v [72]byte
+	v[22] = 6
+	binary.NativeEndian.PutUint64(v[48:56], 1<<32)
+	if incompleteRemoteClose(v) {
+		t.Fatal("counted local close")
+	}
+	v[24] = 1
+	if !incompleteRemoteClose(v) {
+		t.Fatal("missed backend half-close")
+	}
+	binary.NativeEndian.PutUint64(v[32:40], 300)
+	if incompleteRemoteClose(v) {
+		t.Fatal("counted quarantined binding")
+	}
+}

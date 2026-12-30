@@ -150,7 +150,7 @@ vtep_service_track4(struct vtep_service_binding4 *binding, const struct tcphdr *
 }
 #else
 /* Operator-confirmed retirement, never inferred from wire resets or timeouts.
- * Only quarantine established remote TCP reservations. The normal collector
+ * Only quarantine active TCP or permanent UDP reservations. The normal collector
  * owns deletion, including reverse-only retries and forward revalidation.
  */
 struct vtep_retirement4 {
@@ -159,6 +159,7 @@ struct vtep_retirement4 {
 	__be32 backend;
 	__u32 marked;
 	__u64 deadline;
+	__u8 protocol;
 };
 
 static long
@@ -168,7 +169,9 @@ vtep_service_retire_one4(void *map __attribute__((unused)),
 {
 	const struct vtep_service_snat4 *forward;
 
-	if (!r->node || !r->peer || !r->backend || binding->request.protocol != IPPROTO_TCP ||
+	if (!r->node || !r->peer || !r->backend ||
+	    (r->protocol != IPPROTO_TCP && r->protocol != IPPROTO_UDP) ||
+	    binding->request.protocol != r->protocol ||
 	    binding->backend_node != r->node || binding->request.peer != r->peer ||
 	    binding->request.backend != r->backend || reply->backend != r->backend ||
 	    reply->backend_port != binding->request.backend_port || binding->socket_cookie ||

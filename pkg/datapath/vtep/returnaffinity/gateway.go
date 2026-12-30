@@ -86,8 +86,8 @@ func gatewayCommands(c *Controller) hive.ScriptCmdsOut {
 	}
 	return hive.NewScriptCmds(map[string]script.Cmd{
 		"vtep/retire-remote": script.Command(script.CmdUsage{
-			Summary: "Quarantine stale remote TCP bindings after independently confirming endpoint retirement",
-			Args:    "PEER NODE POD confirm-retired",
+			Summary: "Quarantine remote TCP or permanent UDP bindings after independently confirming endpoint retirement",
+			Args:    "PEER NODE POD confirm-retired|confirm-udp-retired",
 		}, func(s *script.State, args ...string) (script.WaitFunc, error) {
 			request, err := retirementRequest(args)
 			if err != nil {
@@ -120,7 +120,7 @@ func gatewayCommands(c *Controller) hive.ScriptCmdsOut {
 				defer rev.Close()
 				var key [12]byte
 				var value [72]byte
-				var local, remote, quiet, unconfirmed, udp int
+				var local, remote, quiet, unconfirmed, udp, permanentRemoteUDP, remoteClosing int
 				it := rev.Iterate()
 				for it.Next(&key, &value) {
 					if err := s.Context().Err(); err != nil {
@@ -138,6 +138,11 @@ func gatewayCommands(c *Controller) hive.ScriptCmdsOut {
 					switch {
 					case value[22] == 17:
 						udp++
+						if state == 0 && [4]byte(value[24:28]) != [4]byte{} {
+							permanentRemoteUDP++
+						}
+					case incompleteRemoteClose(value):
+						remoteClosing++
 					case state>>62 != 0:
 						unconfirmed++
 					case state > 2:
@@ -147,7 +152,7 @@ func gatewayCommands(c *Controller) hive.ScriptCmdsOut {
 				if err := it.Err(); err != nil {
 					return nil, err
 				}
-				s.Logf("Service sample: local=%d remote=%d pending=%d quiet=%d udp=%d (not proof of socket drain)\n", local, remote, unconfirmed, quiet, udp)
+				s.Logf("Service sample: local=%d remote=%d pending=%d quiet=%d udp=%d permanent_remote_udp=%d incomplete_remote_fin=%d (not proof of socket drain)\n", local, remote, unconfirmed, quiet, udp, permanentRemoteUDP, remoteClosing)
 				return nil, nil
 			})})
 }
@@ -156,8 +161,8 @@ func gatewayCommands(c *Controller) hive.ScriptCmdsOut {
 // The kernel writes the count at offset 28. No packet is transmitted.
 func retirementRequest(args []string) ([64]byte, error) {
 	var request [64]byte
-	if len(args) != 4 || args[3] != "confirm-retired" {
-		return request, fmt.Errorf("expected PEER NODE POD confirm-retired")
+	if len(args) != 4 || (args[3] != "confirm-retired" && args[3] != "confirm-udp-retired") {
+		return request, fmt.Errorf("expected PEER NODE POD confirm-retired|confirm-udp-retired")
 	}
 	for i, raw := range args[:3] {
 		ip, err := netip.ParseAddr(raw)
@@ -165,6 +170,11 @@ func retirementRequest(args []string) ([64]byte, error) {
 			return request, fmt.Errorf("expected exact unicast IPv4 address")
 		}
 		copy(request[16+4*i:], ip.AsSlice())
+	}
+	// A TCP-only program must see an invalid node for UDP requests.
+	if args[3] == "confirm-udp-retired" {
+		copy(request[32:36], request[20:24])
+		clear(request[20:24])
 	}
 	return request, nil
 }
@@ -196,4 +206,12 @@ func (c *Controller) quarantineRemote(request [64]byte) (uint32, error) {
 		return 0, fmt.Errorf("remote quarantine did not complete; check gateway status")
 	}
 	return binary.NativeEndian.Uint32(out[28:]), nil
+}
+
+// A partial FIN exchange can be a healthy half-close. Report it, never
+// use the sample as evidence to release a live tuple.
+func incompleteRemoteClose(v [72]byte) bool {
+	return v[22] == 6 && [4]byte(v[24:28]) != [4]byte{} &&
+		binary.NativeEndian.Uint64(v[32:40]) == 0 &&
+		(binary.NativeEndian.Uint64(v[40:48])|binary.NativeEndian.Uint64(v[48:56]))&(1<<32) != 0
 }

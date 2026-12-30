@@ -179,6 +179,10 @@ uses the new MAC as soon as its node updates the pin.
 This is a node-local transition. It does not coordinate the rollout, move
 connections or verify that two devices share connection state.
 
+The gateway status sample includes `incomplete_remote_fin` for active remote
+TCP entries with partial FIN evidence and `permanent_remote_udp` for remote
+UDP entries without a deadline. Neither count proves backend retirement.
+
 ### Incomplete remote TCP closes
 
 After **independently confirming that the old backend has been destroyed or
@@ -198,6 +202,20 @@ The usual collector waits for at least 120 seconds of quiet; matching packets
 extend the deadline. Repeat after pending handshakes have settled. Confirm
 cleanup before allowing address reuse. No map reset, new hook or packet is
 required. Live kernel validation is pending.
+
+### Permanent remote UDP reservations
+
+For the same drain and independently verified fencing procedure above,
+first stop UDP senders and clear in-flight datagrams. Use a separate command:
+
+```sh
+cilium-dbg shell -- vtep/retire-remote "$PEER" "$BACKEND_NODE" "$POD" confirm-udp-retired
+```
+
+Only permanent remote UDP reservations matching both maps are quarantined.
+TCP, local bindings and UDP entries with existing deadlines are unaffected.
+Do not reuse the address until collection completes and delayed replies can
+no longer arrive. The 120-second quarantine does not bound application delays.
 
 ### Address preservation and cleanup
 

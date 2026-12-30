@@ -255,41 +255,57 @@ func TestPrivilegedSocketControllerLifecycle(t *testing.T) {
 		t.Fatalf("lost hold: %v", err)
 	}
 	rev.Close()
-	t.Run("retire_remote_after_restart", func(t *testing.T) {
-		fwd := restored.bundle.maps[ServiceForwardMap]
-		reverse := restored.bundle.maps[ServiceReverseMap]
-		var forwardKey [24]byte
-		var replyKey [12]byte
-		var forwardValue [8]byte
-		var binding [72]byte
-		copy(forwardKey[:4], request[16:20])
-		copy(forwardKey[12:16], request[24:28])
-		forwardKey[22] = unix.IPPROTO_TCP
-		binary.BigEndian.PutUint16(forwardKey[20:22], 8080)
-		copy(replyKey[:4], request[24:28])
-		copy(replyKey[8:10], forwardKey[20:22])
-		binary.BigEndian.PutUint16(replyKey[10:], 10123)
-		copy(forwardValue[:4], request[20:24])
-		copy(forwardValue[4:6], replyKey[10:])
-		copy(binding[:24], forwardKey[:])
-		copy(binding[24:28], request[20:24])
-		if err := fwd.Update(forwardKey, forwardValue, ebpf.UpdateNoExist); err != nil {
-			t.Fatal(err)
-		}
-		defer fwd.Delete(forwardKey)
-		if err := reverse.Update(replyKey, binding, ebpf.UpdateNoExist); err != nil {
-			t.Fatal(err)
-		}
-		defer reverse.Delete(replyKey)
-		for _, want := range []uint32{1, 0} {
-			if got, err := restored.quarantineRemote(request); err != nil || got != want {
-				t.Fatalf("quarantine marked %d, want %d: %v", got, want, err)
+	for _, proto := range []byte{unix.IPPROTO_TCP, unix.IPPROTO_UDP} {
+		name := "retire_remote_after_restart"
+		cmd := request
+		if proto == unix.IPPROTO_UDP {
+			name = "retire_remote_udp_after_restart"
+			cmd, err = retirementRequest([]string{"192.0.2.2", "192.0.2.3", "192.0.2.4", "confirm-udp-retired"})
+			if err != nil {
+				t.Fatal(err)
 			}
 		}
-		if err := reverse.Lookup(replyKey, &binding); err != nil || binary.NativeEndian.Uint64(binding[32:40]) <= 2 {
-			t.Fatalf("missing quiet deadline: %v", err)
-		}
-	})
+		t.Run(name, func(t *testing.T) {
+			fwd := restored.bundle.maps[ServiceForwardMap]
+			reverse := restored.bundle.maps[ServiceReverseMap]
+			var forwardKey [24]byte
+			var replyKey [12]byte
+			var forwardValue [8]byte
+			var binding [72]byte
+			copy(forwardKey[:4], request[16:20])
+			copy(forwardKey[12:16], request[24:28])
+			forwardKey[22] = proto
+			binary.BigEndian.PutUint16(forwardKey[20:22], 8080)
+			copy(replyKey[:4], request[24:28])
+			copy(replyKey[8:10], forwardKey[20:22])
+			binary.BigEndian.PutUint16(replyKey[10:], 10123)
+			copy(forwardValue[:4], request[20:24])
+			copy(forwardValue[4:6], replyKey[10:])
+			copy(binding[:24], forwardKey[:])
+			copy(binding[24:28], request[20:24])
+			if err := fwd.Update(forwardKey, forwardValue, ebpf.UpdateNoExist); err != nil {
+				t.Fatal(err)
+			}
+			defer fwd.Delete(forwardKey)
+			if err := reverse.Update(replyKey, binding, ebpf.UpdateNoExist); err != nil {
+				t.Fatal(err)
+			}
+			defer reverse.Delete(replyKey)
+			if proto == unix.IPPROTO_UDP {
+				if got, err := restored.quarantineRemote(request); err != nil || got != 0 {
+					t.Fatal("TCP retirement touched UDP", err)
+				}
+			}
+			for _, want := range []uint32{1, 0} {
+				if got, err := restored.quarantineRemote(cmd); err != nil || got != want {
+					t.Fatalf("quarantine marked %d, want %d: %v", got, want, err)
+				}
+			}
+			if err := reverse.Lookup(replyKey, &binding); err != nil || binary.NativeEndian.Uint64(binding[32:40]) <= 2 {
+				t.Fatalf("missing quiet deadline: %v", err)
+			}
+		})
+	}
 	if flags, _, err := restored.gateway("resume", addr); err != nil || flags&peerDrain != 0 {
 		t.Fatalf("resume: %v", err)
 	}

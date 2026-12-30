@@ -67,6 +67,15 @@ int cil_vtep_retire_remote(struct __sk_buff *ctx)
 
 	if (ctx_load_bytes(ctx, 16, &r, 12) < 0)
 		return TC_ACT_SHOT;
+	/* A zero node in the original TCP slot ensures an older controller
+	 * program cannot interpret UDP retirement as authority to retire TCP.
+	 */
+	r.protocol = IPPROTO_TCP;
+	if (!r.node) {
+		if (ctx_load_bytes(ctx, 32, &r.node, sizeof(r.node)) < 0 || !r.node)
+			return TC_ACT_SHOT;
+		r.protocol = IPPROTO_UDP;
+	}
 	peer = map_lookup_elem(&cilium_vtep_peers4, &r.peer);
 	if (!peer || !(peer->service_identity & VTEP_PEER_DRAIN))
 		return TC_ACT_SHOT;

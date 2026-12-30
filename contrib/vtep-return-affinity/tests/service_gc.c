@@ -68,7 +68,7 @@ int main(void)
  binding.lifecycle = VTEP_SERVICE_SYNACK | 99;
  RUN();
  assert(deletes == 3 && releases == 3);
- struct vtep_retirement4 r = {.peer = 1, .node = 2, .backend = 3, .deadline = 150};
+ struct vtep_retirement4 r = {.peer = 1, .node = 2, .backend = 3, .deadline = 150, .protocol = IPPROTO_TCP};
  binding = (struct vtep_service_binding4){
   .backend_node = 2, .request = {.peer = 1, .backend = 3, .protocol = IPPROTO_TCP},
  };
@@ -102,5 +102,23 @@ int main(void)
  now = 151;
  RUN();
  assert(deletes == 4 && releases == 4);
+ binding.lifecycle = 0;
+ r.protocol = IPPROTO_UDP;
+ r.deadline = 300;
+ RETIRE();
+ assert(!binding.lifecycle && r.marked == 1);
+ binding.request.protocol = IPPROTO_UDP;
+ binding.lifecycle = 400;
+ RETIRE();
+ assert(binding.lifecycle == 400 && r.marked == 1);
+ binding.lifecycle = 0;
+ RETIRE();
+ RETIRE();
+ assert(binding.lifecycle == 300 && r.marked == 2);
+ RUN();
+ assert(deletes == 4 && releases == 4);
+ now = 301;
+ RUN();
+ assert(deletes == 5 && releases == 5);
  return 0;
 }
