@@ -7,16 +7,18 @@
 import re
 
 
-def validate_output(output, suites, required_tests=(), *, netkit_l2=False):
+def validate_output(output, suites, required_tests=(), *, netkit_l2=False, netkit_l3=False):
     """Never infer coverage from a zero exit status alone."""
     results = {}
     active = None
     errors = []
     devices = set()
+    mode = "L3" if netkit_l3 else "L2"
+    marker = f"VTEP_NETKIT_{mode}="
     for line in output.splitlines():
         line = line.strip()
-        if active in ("agent", "live") and "VTEP_NETKIT_L2=" in line:
-            devices.add((active, line.split("VTEP_NETKIT_L2=", 1)[1]))
+        if active in ("agent", "live") and marker in line:
+            devices.add((active, line.split(marker, 1)[1]))
         if line.startswith("VTEP_SUITE_BEGIN="):
             name = line.split("=", 1)[1]
             if active is not None or name in results or name not in suites:
@@ -51,15 +53,15 @@ def validate_output(output, suites, required_tests=(), *, netkit_l2=False):
     for name in required_tests:
         if name not in passed or any(t == name or t.startswith(name + "/") for t in skipped):
             errors.append("required test absent, skipped or incomplete: " + name)
-    if netkit_l2:
+    if netkit_l2 or netkit_l3:
         verified = [(suite, test) for suite, test in devices
                     if test in results[suite]["passed"] and not any(
                         t == test or t.startswith(test + "/") for t in results[suite]["skipped"])]
         if not verified:
-            errors.append("no passing test verified a Netkit L2 pair")
+            errors.append(f"no passing test verified a Netkit {mode} pair")
         for test in required_tests:
             if not any(t == test or t.startswith(test + "/") for _, t in verified):
-                errors.append("missing Netkit L2 evidence for " + test)
+                errors.append(f"missing Netkit {mode} evidence for " + test)
     exits = re.findall(r"^VTEP_VM_EXIT=(\d+)\s*$", output, re.MULTILINE)
     if exits != ["0"]:
         errors.append("missing, repeated or unsuccessful VM exit")

@@ -157,7 +157,9 @@ func startRealAgentVersion(t *testing.T, f *handoffFixture, run, pins string, en
 		"--vtep-mac=" + f.peerVTEP[0].Attrs().HardwareAddr.String() + "," + f.peerVTEP[1].Attrs().HardwareAddr.String(),
 		"--enable-experimental-vtep-return-affinity=" + strconv.FormatBool(enabled),
 		"--state-dir=" + run, "--bpf-root=" + pins, "--socket-path=" + socket}
-	if os.Getenv("VTEP_RETURN_TEST_NETKIT_L2") == "1" {
+	if netkitL3() {
+		args = append(args, "--datapath-mode=netkit", "--enable-bpf-tproxy=false")
+	} else if useNetkit() {
 		args = append(args, "--datapath-mode=netkit-l2", "--enable-bpf-tproxy=false")
 	}
 	a := &agentProcess{cmd: exec.Command(version.Binary, args...), done: make(chan struct{}), logPath: logPath}
@@ -786,7 +788,7 @@ func replaceAgentPodNetwork(t *testing.T, f *handoffFixture, path string) {
 	f.podNS = testns.NewNetNS(f.rootTest)
 	if err := f.router.Do(func() error {
 		var err error
-		f.pod, err = makePair("h-pod", "198.51.100.1/24", "198.51.100.10/24", f.podNS, os.Getenv("VTEP_RETURN_TEST_NETKIT_L2") == "1")
+		f.pod, err = makePair("h-pod", "198.51.100.1/24", "198.51.100.10/24", f.podNS, useNetkit())
 		return err
 	}); err != nil {
 		t.Fatal(err)

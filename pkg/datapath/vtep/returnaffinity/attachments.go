@@ -21,7 +21,17 @@ import (
 	"github.com/cilium/cilium/pkg/netns"
 )
 
+func (r EndpointRegistration) netkitMode() netlink.NetkitMode {
+	if r.NetkitL3 {
+		return netlink.NETKIT_MODE_L3
+	}
+	return netlink.NETKIT_MODE_L2
+}
+
 func inspectNamespace(r EndpointRegistration, fresh bool) (int, error) {
+	if r.NetkitL2 && r.NetkitL3 {
+		return 0, fmt.Errorf("ambiguous Netkit mode")
+	}
 	host, err := netlink.LinkByName(r.HostInterface)
 	if err != nil {
 		return 0, err
@@ -30,10 +40,10 @@ func inspectNamespace(r EndpointRegistration, fresh bool) (int, error) {
 		return 0, fmt.Errorf("registered host interface changed")
 	}
 	var peerIndex int
-	if r.NetkitL2 {
+	if r.NetkitL2 || r.NetkitL3 {
 		nk, ok := host.(*netlink.Netkit)
-		if !ok || !nk.IsPrimary() || nk.Mode != netlink.NETKIT_MODE_L2 || nk.ParentIndex <= 0 || nk.NetNsID < 0 {
-			return 0, fmt.Errorf("expected a netkit L2 primary with cross-namespace peer metadata")
+		if !ok || !nk.IsPrimary() || nk.Mode != r.netkitMode() || nk.ParentIndex <= 0 || nk.NetNsID < 0 {
+			return 0, fmt.Errorf("expected the configured Netkit primary with cross-namespace peer metadata")
 		}
 		peerIndex = nk.ParentIndex
 	} else {
@@ -52,7 +62,7 @@ func inspectNamespace(r EndpointRegistration, fresh bool) (int, error) {
 	}
 	defer ns.Close()
 	// ifindexes alone can collide across unrelated network namespaces.
-	if r.NetkitL2 {
+	if r.NetkitL2 || r.NetkitL3 {
 		id, err := netlink.GetNetNsIdByFd(ns.FD())
 		if err != nil || id != host.Attrs().NetNsID {
 			return 0, fmt.Errorf("netkit peer namespace mismatch: %v", err)
@@ -70,10 +80,10 @@ func inspectNamespace(r EndpointRegistration, fresh bool) (int, error) {
 		if err != nil {
 			return err
 		}
-		if r.NetkitL2 {
+		if r.NetkitL2 || r.NetkitL3 {
 			nk, ok := peer.(*netlink.Netkit)
-			if !ok || nk.IsPrimary() || nk.Mode != netlink.NETKIT_MODE_L2 || nk.Index != peerIndex || nk.ParentIndex != r.HostIfindex {
-				return fmt.Errorf("CNI interface is not the registered netkit L2 peer")
+			if !ok || nk.IsPrimary() || nk.Mode != r.netkitMode() || nk.Index != peerIndex || nk.ParentIndex != r.HostIfindex {
+				return fmt.Errorf("CNI interface is not the registered Netkit peer")
 			}
 		} else if peer.Type() != "veth" || peer.Attrs().Index != peerIndex {
 			return fmt.Errorf("CNI interface is not the registered veth peer")
@@ -396,7 +406,7 @@ func (c *Controller) checkRetiredGuard(m membership) error {
 	if err != nil {
 		return err
 	}
-	if m.NetkitL2 {
+	if m.NetkitL2 || m.NetkitL3 {
 		nk := info.Netkit()
 		if nk == nil || int(nk.Ifindex) != m.HostIfindex || ebpf.AttachType(nk.AttachType) != ebpf.AttachNetkitPeer {
 			return fmt.Errorf("retired netkit peer guard identity changed")
@@ -471,10 +481,10 @@ func (c *Controller) installRetiredGuard(m membership) error {
 		return err
 	}
 	var l link.Link
-	if m.NetkitL2 {
+	if m.NetkitL2 || m.NetkitL3 {
 		// Host veth ingress corresponds to peer transmit on netkit.
 		nk, ok := iface.(*netlink.Netkit)
-		if !ok || !nk.IsPrimary() || nk.Mode != netlink.NETKIT_MODE_L2 {
+		if !ok || !nk.IsPrimary() || nk.Mode != m.netkitMode() {
 			return fmt.Errorf("netkit primary changed before retirement")
 		}
 		l, err = link.AttachNetkit(link.NetkitOptions{Interface: m.HostIfindex, Program: c.retired, Attach: ebpf.AttachNetkitPeer, Anchor: link.Head()})

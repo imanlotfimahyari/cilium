@@ -15,6 +15,12 @@ class ValidationEvidenceTests(unittest.TestCase):
             result = validate_output(output.format(marker), ["live"], ["TestPacket"], netkit_l2=True)
             self.assertEqual(result["status"], expected)
 
+    def test_l3_rejects_l2_evidence(self):
+        output = "VTEP_SUITE_BEGIN=live\nVTEP_NETKIT_{}=TestPacket\n--- PASS: TestPacket (1s)\nVTEP_SUITE_EXIT=live:0\nVTEP_VM_EXIT=0\n"
+        for mode, expected in (("L2", "FAIL"), ("L3", "PASS")):
+            result = validate_output(output.format(mode), ["live"], ["TestPacket"], netkit_l3=True)
+            self.assertEqual(result["status"], expected)
+
     def test_success_records_passes_and_optional_skips(self):
         output = """VTEP_SUITE_BEGIN=live
 --- PASS: TestMapped (1.00s)

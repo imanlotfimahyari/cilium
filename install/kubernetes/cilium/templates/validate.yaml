@@ -5,10 +5,10 @@
       (ne (default "tunnel" .Values.routingMode) "tunnel")
       (not (has (default "vxlan" .Values.tunnelProtocol) (list "vxlan" "geneve")))
       (ne (default "ipv4" .Values.underlayProtocol) "ipv4")
-      (not (has .Values.bpf.datapathMode (list "veth" "netkit-l2"))) (not .Values.bpf.enableTCX)
+      (not (has .Values.bpf.datapathMode (list "veth" "netkit-l2" "netkit"))) (not .Values.bpf.enableTCX)
       .Values.bpf.hostLegacyRouting (ne (toString .Values.kubeProxyReplacement) "true")
       .Values.l7Proxy .Values.endpointRoutes.enabled .Values.encryption.enabled }}
-    {{- fail "vtep.experimentalReturnAffinity.enabled requires vtep.enabled, IPv4-only VXLAN or Geneve over IPv4, tunnel routing, veth or netkit-l2 with TCX, BPF host routing and kubeProxyReplacement=true; proxies, endpoint routes and encryption are unsupported" }}
+    {{- fail "vtep.experimentalReturnAffinity.enabled requires vtep.enabled, IPv4-only VXLAN or Geneve over IPv4, tunnel routing, veth or Netkit L2/L3 with TCX, BPF host routing and kubeProxyReplacement=true; proxies, endpoint routes and encryption are unsupported" }}
   {{- end }}
   {{- if or (ne (default "snat" .Values.loadBalancer.mode) "snat") .Values.bpf.lbModeAnnotation }}
     {{- fail "vtep.experimentalReturnAffinity.enabled requires DSR to be disabled" }}

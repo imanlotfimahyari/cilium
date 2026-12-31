@@ -165,6 +165,8 @@ class HelmAffinityTests(unittest.TestCase):
         values = self.enabled()
         values.setdefault("bpf", {}).update(datapathMode="netkit-l2", tproxy=False, masquerade=True)
         self.assertEqual(yaml.safe_load(self.render(values).stdout)["data"][FLAG], "true")
+        values["bpf"]["datapathMode"] = "netkit"
+        self.assertEqual(yaml.safe_load(self.render(values).stdout)["data"][FLAG], "true")
         for protocol in ("ipsec", "wireguard"):
             result = self.render(values | {"encryption": {"enabled": True, "type": protocol}}, check=False)
             self.assertNotEqual(result.returncode, 0)
@@ -173,7 +175,7 @@ class HelmAffinityTests(unittest.TestCase):
     def test_unsupported_combinations_fail_before_installation(self):
         cases = [("vtep", "enabled", False), ("ipv4", "enabled", False), ("ipv6", "enabled", True),
                  (None, "routingMode", "native"),
-                 (None, "underlayProtocol", "ipv6"), ("bpf", "datapathMode", "netkit"),
+                 (None, "underlayProtocol", "ipv6"), ("bpf", "datapathMode", "invalid-mode"),
                  ("bpf", "enableTCX", False), ("bpf", "hostLegacyRouting", True),
                  (None, "kubeProxyReplacement", False), (None, "l7Proxy", True),
                  ("endpointRoutes", "enabled", True), ("encryption", "enabled", True),

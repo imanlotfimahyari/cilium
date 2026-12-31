@@ -31,11 +31,11 @@ func (l *loader) initializeVTEPReturn(_ context.Context, cfg *config.Config, tc 
 	}
 	protocol := tc.EncapProtocol()
 	if !option.Config.EnableVTEP || !option.Config.EnableIPv4 || option.Config.EnableIPv6 ||
-		(option.Config.DatapathMode != "veth" && option.Config.DatapathMode != "netkit-l2") || !option.Config.EnableTCX ||
+		(option.Config.DatapathMode != "veth" && option.Config.DatapathMode != "netkit-l2" && option.Config.DatapathMode != "netkit") || !option.Config.EnableTCX ||
 		option.Config.UnsafeDaemonConfigOption.EnableHostLegacyRouting || option.Config.EnableL7Proxy ||
 		option.Config.EnableEndpointRoutes || cfg.EnableIPSec || cfg.EnableWireguard ||
 		(protocol != tunnel.VXLAN && protocol != tunnel.Geneve) || tc.UnderlayProtocol() == tunnel.IPv6 {
-		return fmt.Errorf("experimental VTEP return affinity requires IPv4-only VXLAN or Geneve with veth or netkit-l2, TCX and BPF host routing; endpoint routes, proxies and encryption are unsupported")
+		return fmt.Errorf("experimental VTEP return affinity requires IPv4-only VXLAN or Geneve with veth or Netkit L2/L3, TCX and BPF host routing; endpoint routes, proxies and encryption are unsupported")
 	}
 	if cfg.LBConfig.DSRConfig.Enable {
 		return fmt.Errorf("experimental VTEP return affinity requires DSR to be disabled")
@@ -61,6 +61,7 @@ func affinityRegistration(ep endpoint.Endpoint) (returnaffinity.EndpointRegistra
 		return returnaffinity.EndpointRegistration{}, fmt.Errorf("endpoint lacks the required IPv4 CNI metadata")
 	}
 	return returnaffinity.EndpointRegistration{
+		NetkitL3: option.Config.DatapathMode == "netkit",
 		NetkitL2: option.Config.DatapathMode == "netkit-l2",
 		Cookie:   ep.GetEndpointNetNsCookie(), HostInterface: ep.InterfaceName(), HostIfindex: ep.GetIfIndex(),
 		NamespacePath: paths.GetContainerNetnsPath(), ContainerInterface: paths.GetContainerInterfaceName(),

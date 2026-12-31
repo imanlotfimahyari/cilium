@@ -8,6 +8,7 @@ package live
 import (
 	"encoding/binary"
 	"net"
+	"os"
 
 	"github.com/cilium/cilium/pkg/netns"
 	"github.com/vishvananda/netlink"
@@ -24,11 +25,20 @@ func makeLink(name, localCIDR, remoteCIDR string, ns *netns.NetNS) (fixtureLink,
 	return makePair(name, localCIDR, remoteCIDR, ns, false)
 }
 
+func netkitL3() bool  { return os.Getenv("VTEP_RETURN_TEST_NETKIT_L3") == "1" }
+func useNetkit() bool { return netkitL3() || os.Getenv("VTEP_RETURN_TEST_NETKIT_L2") == "1" }
+func fixtureMode() netlink.NetkitMode {
+	if netkitL3() {
+		return netlink.NETKIT_MODE_L3
+	}
+	return netlink.NETKIT_MODE_L2
+}
+
 func makePair(name, localCIDR, remoteCIDR string, ns *netns.NetNS, netkit bool) (fixtureLink, error) {
 	attrs := netlink.LinkAttrs{Name: name}
 	var pair netlink.Link = &netlink.Veth{LinkAttrs: attrs, PeerName: name + "-r"}
 	if netkit {
-		nk := &netlink.Netkit{LinkAttrs: attrs, Mode: netlink.NETKIT_MODE_L2, Policy: netlink.NETKIT_POLICY_FORWARD, PeerPolicy: netlink.NETKIT_POLICY_BLACKHOLE, Scrub: netlink.NETKIT_SCRUB_NONE, PeerScrub: netlink.NETKIT_SCRUB_DEFAULT}
+		nk := &netlink.Netkit{LinkAttrs: attrs, Mode: fixtureMode(), Policy: netlink.NETKIT_POLICY_FORWARD, PeerPolicy: netlink.NETKIT_POLICY_BLACKHOLE, Scrub: netlink.NETKIT_SCRUB_NONE, PeerScrub: netlink.NETKIT_SCRUB_DEFAULT}
 		nk.SetPeerAttrs(&netlink.LinkAttrs{Name: name + "-r"})
 		pair = nk
 	}
@@ -74,6 +84,9 @@ func makePair(name, localCIDR, remoteCIDR string, ns *netns.NetNS, netkit bool) 
 	})
 	if err != nil {
 		return fixtureLink{}, err
+	}
+	if netkit && netkitL3() {
+		return fixtureLink{host, remote, remoteIP}, nil
 	}
 	if err := netlink.NeighSet(&netlink.Neigh{LinkIndex: host.Attrs().Index,
 		IP: remoteIP, HardwareAddr: remote.Attrs().HardwareAddr, State: netlink.NUD_PERMANENT}); err != nil {

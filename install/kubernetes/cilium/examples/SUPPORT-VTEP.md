@@ -310,7 +310,14 @@ the accepted socket's owner, exchanges data, and checks TCP_INFO SYN-data
 acknowledgment over VXLAN and Geneve. Privileged execution remains pending;
 compilation and option-parser tests alone do not prove early delivery.
 
-## Netkit L2 validation path
+## Netkit L2 and L3 validation paths
+
+For L3 use `bpf.datapathMode=netkit` and `--netkit-l3` instead of the L2
+options below. The controller checks both ends against the requested mode
+and records it for restart and retirement. Netkit uses a synthetic Ethernet
+header even on a zero-MAC L3 link. The existing saved-SYN token must survive
+delivery, or reply ownership fails closed. L2 evidence cannot establish L3
+support. Do not mix link modes across restarts without a drain.
 
 Veth remains the reference. For a separate, disposable lab use
 `bpf.datapathMode=netkit-l2`, `bpf.tproxy=false`, `bpf.masquerade=true` and `bpf.enableTCX=true`.
@@ -331,7 +338,7 @@ saved SYN metadata, policy, and restart on Netkit are unverified. Do not treat t
 | Area | Limit |
 | --- | --- |
 | Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, multi-ingress client IP preservation, general NAT, remote direct-pod UDP affinity, SCTP and DSR |
-| Network integrations | Netkit L3, endpoint routes, IPv6, IPsec/WireGuard, proxies/ztunnel, ClusterMesh Service relays and peer failover |
+| Network integrations | endpoint routes, IPv6, IPsec/WireGuard, proxies/ztunnel, ClusterMesh Service relays and peer failover |
 | TCP paths | Native/ordinary-cluster SYN-cookie handshakes, native SYN payloads, cookieless TFO and general socketless data/reset replies |
 | Packet forms/buffering | IP options/fragments and arbitrary neighbor buffering/cloning/offload combinations outside the reviewed proof path |
 | Tuple isolation | Direct delivery of simultaneous identical TCP tuples to one network namespace still requires separate tenant edges or other tuple separation. The Service SNAT path gives identical external tuples distinct backend source ports |

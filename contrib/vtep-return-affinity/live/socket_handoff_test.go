@@ -77,8 +77,8 @@ type handoffFixture struct {
 func attachFixtureEndpoint(dev netlink.Link, prog *ebpf.Program, direction ebpf.AttachType, anchor link.Anchor) (link.Link, error) {
 	if dev.Type() == "netkit" {
 		nk, ok := dev.(*netlink.Netkit)
-		if !ok || !nk.IsPrimary() || nk.Mode != netlink.NETKIT_MODE_L2 {
-			return nil, fmt.Errorf("expected a Netkit L2 primary")
+		if !ok || !nk.IsPrimary() || nk.Mode != fixtureMode() {
+			return nil, fmt.Errorf("expected configured Netkit primary")
 		}
 		attach := ebpf.AttachNetkitPeer
 		if direction == ebpf.AttachTCXEgress {
@@ -91,7 +91,7 @@ func attachFixtureEndpoint(dev netlink.Link, prog *ebpf.Program, direction ebpf.
 
 func newHandoffNetwork(t *testing.T) *handoffFixture {
 	t.Helper()
-	return newHandoffNetworkWithTunnel(t, false, os.Getenv("VTEP_RETURN_TEST_NETKIT_L2") == "1")
+	return newHandoffNetworkWithTunnel(t, false, useNetkit())
 }
 
 func newHandoffNetworkWithTunnel(t *testing.T, geneve, netkit bool) *handoffFixture {
@@ -113,10 +113,14 @@ func newHandoffNetworkWithTunnel(t *testing.T, geneve, netkit bool) *handoffFixt
 		if netkit {
 			host, hOK := f.pod.host.(*netlink.Netkit)
 			peer, pOK := f.pod.remote.(*netlink.Netkit)
-			if !hOK || !pOK || !host.IsPrimary() || peer.IsPrimary() || host.Mode != netlink.NETKIT_MODE_L2 || peer.Mode != netlink.NETKIT_MODE_L2 {
-				return fmt.Errorf("wrong Netkit L2 pair")
+			if !hOK || !pOK || !host.IsPrimary() || peer.IsPrimary() || host.Mode != fixtureMode() || peer.Mode != fixtureMode() {
+				return fmt.Errorf("wrong Netkit pair")
 			}
-			t.Logf("VTEP_NETKIT_L2=%s", t.Name())
+			if netkitL3() {
+				t.Logf("VTEP_NETKIT_L3=%s", t.Name())
+			} else {
+				t.Logf("VTEP_NETKIT_L2=%s", t.Name())
+			}
 		}
 		f.native, err = makeLink("h-native", "203.0.113.1/24", "203.0.113.10/24", f.nativeNS)
 		if err != nil {
@@ -189,6 +193,9 @@ func newHandoffNetworkWithTunnel(t *testing.T, geneve, netkit bool) *handoffFixt
 		if err != nil {
 			return err
 		}
+		if netkit && netkitL3() {
+			return netlink.RouteAdd(&netlink.Route{LinkIndex: f.pod.remote.Attrs().Index, Scope: netlink.SCOPE_LINK})
+		}
 		if err := netlink.NeighSet(&netlink.Neigh{LinkIndex: f.pod.remote.Attrs().Index,
 			IP: net.ParseIP("198.51.100.1"), HardwareAddr: f.pod.host.Attrs().HardwareAddr, State: netlink.NUD_PERMANENT}); err != nil {
 			return err
@@ -217,7 +224,7 @@ func newHandoffListenerFixture(t *testing.T, object string, mapped bool) *handof
 
 func newHandoffListenerFixtureWithTunnel(t *testing.T, object string, mapped, geneve bool) *handoffFixture {
 	t.Helper()
-	f := newHandoffNetworkWithTunnel(t, geneve, os.Getenv("VTEP_RETURN_TEST_NETKIT_L2") == "1")
+	f := newHandoffNetworkWithTunnel(t, geneve, useNetkit())
 	spec, err := ebpf.LoadCollectionSpec(object)
 	if err != nil {
 		t.Fatal(err)

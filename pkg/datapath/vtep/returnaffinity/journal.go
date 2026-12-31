@@ -49,6 +49,7 @@ type Peer struct {
 // EndpointRegistration is captured by the synchronous CNI build. Cookies and
 // kernel ifindices are rechecked in the namespace, not trusted as path names.
 type EndpointRegistration struct {
+	NetkitL3           bool `json:",omitempty"`
 	NetkitL2           bool `json:",omitempty"`
 	Cookie             uint64
 	HostInterface      string
@@ -216,7 +217,7 @@ func decodeJournal(data []byte) (socketJournal, error) {
 		}
 	}
 	for cookie, m := range j.Namespaces {
-		if cookie == 0 || cookie != m.Cookie || j.retired(cookie) ||
+		if cookie == 0 || cookie != m.Cookie || j.retired(cookie) || (m.NetkitL2 && m.NetkitL3) ||
 			(m.Phase != "preparing" && m.Phase != "ready" && m.Phase != "retiring" && m.Phase != "retired") {
 			return j, fmt.Errorf("invalid namespace membership in VTEP socket journal")
 		}

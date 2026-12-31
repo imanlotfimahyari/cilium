@@ -77,11 +77,12 @@ func TestPrivilegedPreQueueOnlyStampsSYNACKs(t *testing.T) {
 func newControllerNamespace(t *testing.T, name string) controllerNamespace {
 	t.Helper()
 	ns := testns.NewNetNS(t)
-	useNetkit := os.Getenv("VTEP_RETURN_TEST_NETKIT_L2") == "1"
+	l3 := os.Getenv("VTEP_RETURN_TEST_NETKIT_L3") == "1"
+	useNetkit := l3 || os.Getenv("VTEP_RETURN_TEST_NETKIT_L2") == "1"
 	attrs := netlink.LinkAttrs{Name: name}
 	var pair netlink.Link = &netlink.Veth{LinkAttrs: attrs, PeerName: name + "-p"}
 	if useNetkit {
-		nk := &netlink.Netkit{LinkAttrs: attrs, Mode: netlink.NETKIT_MODE_L2, Policy: netlink.NETKIT_POLICY_FORWARD, PeerPolicy: netlink.NETKIT_POLICY_BLACKHOLE}
+		nk := &netlink.Netkit{LinkAttrs: attrs, Mode: (EndpointRegistration{NetkitL3: l3}).netkitMode(), Policy: netlink.NETKIT_POLICY_FORWARD, PeerPolicy: netlink.NETKIT_POLICY_BLACKHOLE}
 		nk.SetPeerAttrs(&netlink.LinkAttrs{Name: name + "-p"})
 		pair = nk
 	}
@@ -123,7 +124,7 @@ func newControllerNamespace(t *testing.T, name string) controllerNamespace {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	return controllerNamespace{r: EndpointRegistration{NetkitL2: useNetkit, Cookie: cookie, HostInterface: name,
+	return controllerNamespace{r: EndpointRegistration{NetkitL3: l3, NetkitL2: useNetkit && !l3, Cookie: cookie, HostInterface: name,
 		HostIfindex: host.Attrs().Index, NamespacePath: path, ContainerInterface: name + "-p"}, ns: ns, host: host}
 }
 
@@ -179,6 +180,9 @@ func TestPrivilegedSocketControllerLifecycle(t *testing.T) {
 	}
 	if err := c.Prepare(n.r); err != nil {
 		t.Fatal(err)
+	}
+	if n.r.NetkitL3 {
+		t.Logf("VTEP_NETKIT_L3=%s", t.Name())
 	}
 	if n.r.NetkitL2 {
 		t.Logf("VTEP_NETKIT_L2=%s", t.Name())
