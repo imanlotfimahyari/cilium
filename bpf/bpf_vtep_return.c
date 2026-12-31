@@ -86,6 +86,42 @@ int cil_vtep_retire_remote(struct __sk_buff *ctx)
 	return TC_ACT_OK;
 }
 
+/* Local admin test-run only. Revalidate the exact ingress incarnation,
+ * forward and reverse entries, and both handshake directions before CAS.
+ * Stale evidence, TFO and already closing entries cannot change a deadline.
+ */
+__section("tc/vtep_notify_close")
+int cil_vtep_notify_close(struct __sk_buff *ctx)
+{
+	struct {
+		struct vtep_service_reply4 reply;
+		__be32 peer, client_isn, server_next, node;
+		__u32 pad;
+		__u64 stamp;
+	} proof;
+	struct vtep_service_binding4 *binding;
+	const struct vtep_service_snat4 *forward;
+
+	if (ctx_load_bytes(ctx, 16, &proof, sizeof(proof)) < 0 ||
+	    !proof.stamp || !proof.node || !proof.peer)
+		return TC_ACT_SHOT;
+	binding = map_lookup_elem(&cilium_vtep_svc_rev4, &proof.reply);
+	if (!binding || binding->request.protocol != IPPROTO_TCP ||
+	    binding->backend_node != proof.node || binding->request.peer != proof.peer ||
+	    binding->request.backend != proof.reply.backend ||
+	    binding->request.backend_port != proof.reply.backend_port ||
+	    binding->socket_cookie != proof.stamp || binding->client_isn != proof.client_isn ||
+	    binding->handshake != (VTEP_SERVICE_ACK_VALID |
+				   ((__u64)bpf_ntohl(proof.server_next) << 16)))
+		return TC_ACT_SHOT;
+	forward = map_lookup_elem(&cilium_vtep_svc_fwd4, &binding->request);
+	if (!forward || forward->port != proof.reply.router_port ||
+	    forward->backend_node != proof.node)
+		return TC_ACT_SHOT;
+	return __sync_val_compare_and_swap(&binding->lifecycle, 0,
+					    vtep_service_deadline4()) ? TC_ACT_SHOT : TC_ACT_OK;
+}
+
 __section("tc/vtep_collect")
 int cil_vtep_collect(__maybe_unused struct __sk_buff *ctx)
 {

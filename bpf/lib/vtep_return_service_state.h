@@ -189,7 +189,7 @@ vtep_service_retire_one4(void *map __attribute__((unused)),
 	    binding->request.protocol != r->protocol ||
 	    binding->backend_node != r->node || binding->request.peer != r->peer ||
 	    binding->request.backend != r->backend || reply->backend != r->backend ||
-	    reply->backend_port != binding->request.backend_port || binding->socket_cookie ||
+	    reply->backend_port != binding->request.backend_port ||
 	    vtep_service_state4(binding))
 		return 0;
 	forward = map_lookup_elem(&cilium_vtep_svc_fwd4, &binding->request);

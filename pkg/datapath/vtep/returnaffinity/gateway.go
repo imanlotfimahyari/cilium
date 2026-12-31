@@ -85,6 +85,7 @@ func gatewayCommands(c *Controller) hive.ScriptCmdsOut {
 		return hive.NewScriptCmds(nil)
 	}
 	return hive.NewScriptCmds(map[string]script.Cmd{
+		"vtep/close-relay": c.closeCommand(),
 		"vtep/workload-drain": script.Command(script.CmdUsage{
 			Summary: "Fence new registrations or verify namespace and ownership drain",
 			Args:    "begin|status|end",

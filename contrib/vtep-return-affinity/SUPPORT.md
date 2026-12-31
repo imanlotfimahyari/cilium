@@ -270,6 +270,40 @@ The gateway status sample includes `incomplete_remote_fin` for active remote
 TCP entries with partial FIN evidence and `permanent_remote_udp` for remote
 UDP entries without a deadline. Neither count proves backend retirement.
 
+### Remote TCP close relay (operator-run lab only)
+
+A backend sockops callback records established Service children with no local
+reverse entry, and marks a close only for the same socket cookie, peer,
+namespace and generation. The 4,096-entry LRU observation map is not pinned
+or used for forwarding. A restart, eviction or missing callback loses evidence;
+none of those events closes a reservation. The pinned Service map layout is
+unchanged. For remote TCP only, its unused child-cookie slot stores an
+ingress allocation timestamp. Older entries without a stamp are ineligible.
+
+Run from this directory on a trusted administration host with Python 3 and
+kubectl access to both agent pods. Supply explicit context and pod names.
+Use only when the backend pod's host IP is its IPv4 tunnel endpoint.
+
+```sh
+python3 close_relay.py --context "$CONTEXT" --namespace kube-system \
+  --ingress "$INGRESS_AGENT" --backend "$BACKEND_AGENT"
+```
+
+This reports only. Add `--apply` to submit matching notifications. Use one
+process per ordered node pair. Each poll lists active stamped bindings first,
+then reads the backend observations through Kubernetes exec. The relay must
+see the same cookie live and then closed on consecutive successful snapshots,
+with both handshake sequences, translated tuple, peer, node and ingress
+allocation unchanged. A pod change stops the process. The ingress rechecks
+both map directions and atomically starts the normal 120-second quiet period.
+The agent trusts its local admin shell to attest the backend observation;
+the ingress does **not** independently authenticate a backend signature.
+Do not expose that command to untrusted callers. This is not a built-in
+cluster notification service. Polling transfers flow metadata via the
+Kubernetes API and may be expensive on busy nodes. Short connections, TFO
+data, missed callbacks or observations and changed agents may require the
+manual procedure. No live Kubernetes or kernel validation has been performed.
+
 ### Incomplete remote TCP closes
 
 After **independently confirming that the old backend has been destroyed or

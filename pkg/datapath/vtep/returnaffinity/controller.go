@@ -245,6 +245,8 @@ type Controller struct {
 	spec                          *ebpf.CollectionSpec
 	collector                     *ebpf.Program
 	retireRemote                  *ebpf.Program
+	closeNotify                   *ebpf.Program
+	witnesses                     *ebpf.Map
 	retired                       *ebpf.Program
 	stop                          context.CancelFunc
 	done                          chan struct{}
@@ -563,6 +565,20 @@ func (c *Controller) InitializeRuntime(spec *ebpf.CollectionSpec) (err error) {
 	if err != nil {
 		return err
 	}
+	notify, witness := coll.Programs["cil_vtep_notify_close"], coll.Maps["vtep_witness4"]
+	if notify == nil || witness == nil {
+		return fmt.Errorf("missing backend-close runtime")
+	}
+	c.closeNotify, err = notify.Clone()
+	if err != nil {
+		return err
+	}
+	c.witnesses, err = witness.Clone()
+	if err != nil {
+		c.closeNotify.Close()
+		c.closeNotify = nil
+		return err
+	}
 	c.spec = spec
 	ctx, cancel := context.WithCancel(context.Background())
 	c.stop, c.done = cancel, make(chan struct{})
@@ -827,6 +843,12 @@ func (c *Controller) Close() error {
 	var err error
 	if c.collector != nil {
 		err = errors.Join(err, c.collector.Close())
+	}
+	if c.witnesses != nil {
+		err = errors.Join(err, c.witnesses.Close())
+	}
+	if c.closeNotify != nil {
+		err = errors.Join(err, c.closeNotify.Close())
 	}
 	if c.retireRemote != nil {
 		err = errors.Join(err, c.retireRemote.Close())
