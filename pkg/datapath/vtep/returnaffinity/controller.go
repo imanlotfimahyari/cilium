@@ -130,6 +130,19 @@ func (c *Controller) restorePeer(i int, got [8]byte) ([8]byte, error) {
 	return want, nil
 }
 
+// All UDP flows share a node-local budget. Its non-tenant key is independent
+// of the ingress router (0) and the configured tenant slots (128..255).
+const udpBudgetKey = ^uint32(0)
+
+func (c *Controller) udpLimit() uint32 {
+	for _, p := range c.peers {
+		if p.ServiceFlags&PeerUDP != 0 {
+			return c.serviceMax / 2
+		}
+	}
+	return 0
+}
+
 // Validate every pin before recording intent or updating any gateway.
 func (c *Controller) restoreAdmission() error {
 	ids := make(map[uint32][2]uint32)
@@ -141,10 +154,19 @@ func (c *Controller) restoreAdmission() error {
 			ids[uint32(peer.ServiceIdentity)] = peer.servicePermissions()
 		}
 	}
+	if limit := c.udpLimit(); limit > 0 {
+		ids[udpBudgetKey] = [2]uint32{limit, 0}
+	}
 	var id uint32
 	var permission [2]uint32
 	pinned := c.bundle.maps[ServiceIdentityMap].Iterate()
 	for pinned.Next(&id, &permission) {
+		if id == udpBudgetKey {
+			if permission[1] > permission[0] {
+				return fmt.Errorf("invalid pinned UDP budget")
+			}
+			permission[1] = 0 // compare only the immutable limit, never reset usage
+		}
 		if expected, ok := ids[id]; !ok || permission != expected {
 			return fmt.Errorf("unexpected pinned Service tenant or permission")
 		}
@@ -508,6 +530,11 @@ func (c *Controller) InitializeRuntime(spec *ebpf.CollectionSpec) (err error) {
 		c.bundle, err = PinSocketBundle(filepath.Join(c.cfg.Pins, "maps"), SocketCapacity, coll.Maps)
 		if err != nil {
 			return err
+		}
+		if limit := c.udpLimit(); limit > 0 {
+			if err := c.bundle.maps[ServiceIdentityMap].Update(udpBudgetKey, [2]uint32{limit, 0}, ebpf.UpdateNoExist); err != nil {
+				return err
+			}
 		}
 		if router := c.peers[0].PreserveRouter; router != [4]byte{} {
 			if err := c.bundle.maps[ServiceIdentityMap].Update(uint32(0), [2]uint32{binary.NativeEndian.Uint32(router[:]), 0}, ebpf.UpdateNoExist); err != nil {

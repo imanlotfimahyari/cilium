@@ -17,6 +17,7 @@ import (
 // readiness verdict nor evidence that draining or fallback is safe. Only map
 // metadata, entry counts and aggregate counters leave the diagnostic reader.
 type CapacityReport struct {
+	UDPHeadroom *uint32           `json:"udp_headroom,omitempty"`
 	Complete    bool              `json:"complete"`
 	Atomic      bool              `json:"atomic"`
 	Started     time.Time         `json:"started"`
@@ -119,6 +120,16 @@ func InspectCapacity(ctx context.Context, mapDirectory string) (report CapacityR
 		return report
 	}
 	defer bundle.Close()
+	var budget [2]uint32
+	err = bundle.maps[ServiceIdentityMap].Lookup(udpBudgetKey, &budget)
+	switch {
+	case errors.Is(err, ebpf.ErrKeyNotExist):
+		// UDP disabled.
+	case err != nil || budget[0] != bundle.serviceMax/2 || budget[1] > budget[0]:
+		report.Errors = append(report.Errors, "invalid Service UDP budget")
+	default:
+		report.UDPHeadroom = new(budget[0] - budget[1])
+	}
 	for _, spec := range sizedSocketMapSpecs(SocketCapacity, bundle.serviceMax) {
 		if ctx.Err() != nil {
 			report.Errors = append(report.Errors, "diagnostic deadline or cancellation reached")

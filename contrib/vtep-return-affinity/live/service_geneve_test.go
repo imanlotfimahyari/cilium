@@ -267,6 +267,9 @@ func checkServicePeers(t *testing.T, frontend serviceFrontend, entry, backend *h
 		}
 	}
 	if frontend.permission&(1<<11) != 0 {
+		if err := entryOverlay.Maps["cilium_vtep_svc_ids"].Update(^uint32(0), [2]uint32{2, 0}, ebpf.UpdateNoExist); err != nil {
+			t.Fatal(err)
+		}
 		checkServiceUDP(t, entry, backend, entryOverlay, backendOverlay, router, vip, port)
 		return
 	}
@@ -663,8 +666,27 @@ func checkServiceUDP(t *testing.T, f, backend *handoffFixture, overlay, backendO
 	}
 	a, b := dial(0, 46200), dial(1, 46200)
 	first := exchange(a, 1)
-	if exchange(b, 3) == first {
-		t.Fatal("UDP tenants shared a translated tuple")
+	if second := exchange(b, 3); second == first || first >= 15000 || second >= 15000 {
+		t.Fatal("UDP translation collision or TCP reserve used")
+	}
+	if _, err := dial(0, 46202).Write([]byte{9}); err != nil {
+		t.Fatal(err)
+	}
+	server.SetReadDeadline(time.Now().Add(500 * time.Millisecond))
+	if _, _, err := server.ReadFromUDP(make([]byte, 8)); !errors.Is(err, os.ErrDeadlineExceeded) {
+		t.Fatalf("UDP quota exceeded: %v", err)
+	}
+	if exchange(a, 4) != first {
+		t.Fatal("UDP pressure displaced an existing binding")
+	}
+	ids := overlay.Maps["cilium_vtep_svc_ids"]
+	var budget [2]uint32
+	if err := ids.Lookup(^uint32(0), &budget); err != nil || budget != [2]uint32{2, 2} {
+		t.Fatalf("incorrect UDP quota: %v %v", budget, err)
+	}
+	// Reopen capacity so that the later drain denial cannot pass on quota alone.
+	if err := ids.Update(^uint32(0), [2]uint32{3, 2}, ebpf.UpdateExist); err != nil {
+		t.Fatal(err)
 	}
 	if f != backend {
 		// Revoking either side must block delivery even for a cached tuple.

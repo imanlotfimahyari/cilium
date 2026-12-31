@@ -11,7 +11,7 @@ only their named checkpoints.
 Integration snapshot: upstream `a6620aa8fede33c2e245ab3d35f39b992047518a`,
 29 December 2026, on `experimental/vtep-return-affinity-lab-v29`.
 Earlier Geneve packet evidence is from isolated Debian and AL2023 VM fixtures.
-Schema 13 reserves an ingress-router slot for remote TCP client preservation. Re-run all packet cases
+Schema 14 adds a persistent UDP reservation budget to the existing Service identity map. Re-run all packet cases
 before using this revision; prior results are not validation of the new paths.
 This is an experimental, default-off personal-fork feature.
 
@@ -56,7 +56,7 @@ respective checkpoints.
 | Selection | Newly created eligible synchronous CNI endpoints; recreate existing pods to opt in; install hooks before listening |
 | Peers | Exact configured outer IP/tunnel MAC pairs; client ranges separate from node/pod/Service ranges; underlay must enforce trusted origins |
 | Configuration lifecycle | Startup-only flag; explicit agent rollout; peer admission can pause live via the agent shell or on restart via Helm; existing addresses and identities remain pinned; one held successor may be staged; same-gateway MAC rotation requires both holds; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
-| State compatibility | Canonical map schema 13 and journal format 2. Drain and disable schema 12 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
+| State compatibility | Canonical map schema 14 and journal format 2. Drain and disable schema 13 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
 
 Exact peer matching relies on trusted underlay origins. Configure underlay
 source enforcement for the admitted external endpoints and cluster node peers.
@@ -153,8 +153,16 @@ a different flow. This is not a guarantee of application-level isolation.
 
 With default retention, each distinct translated UDP request, even
 one denied later by backend policy, can reserve one slot in both shared maps
-until drain and disable. High source-port churn can therefore exhaust TCP
-admission too. Use only bounded, trusted lab workloads. With remote UDP off, a remote selection is rejected without retry.
+until drain and disable. To protect TCP admission, UDP may use at most half of
+`serviceMapMax` across the node and ports 10000–14999 per router/backend tuple.
+TCP may use the whole range; UDP has no guaranteed minimum. An atomic charge
+precedes allocation and is returned on failed insertion or successful reverse
+deletion, never just because forward deletion succeeded. Failed reverse
+deletions remain charged until cleanup succeeds. The budget survives agent
+restart; older maps must be drained and disabled before upgrade. Inspect
+`cilium_vtep_return_udp_headroom` for remaining UDP quota. A positive value
+does not guarantee free ports or successful allocation under contention.
+Use only bounded, trusted lab workloads. With remote UDP off, a remote selection is rejected without retry.
 With it on, reserve UDP ports 10000–19999 on each ingress router and use
 the same tenant assignments and version on both nodes. Ingress translates
 the source to its router IP. The backend checks the relay and tenant before
@@ -553,7 +561,7 @@ With the experiment and agent metrics enabled, inspect:
   Check both service_nat maps. Zero indicates observed saturation, not drops.
 - `cilium_vtep_return_events_total{reason}`: existing kernel events including
   cookie_rejected, cookie_insert_failures, timewait_rejected and
-  packet_or_proof_insert_failures. Schema 8 also exports `drain_rejected`,
+  packet_or_proof_insert_failures. The event array also exports `drain_rejected`,
   `unproven_reply`, `service_missing_binding` and `service_reservation_failed`.
   These count events, not unique connections. Reservation failures include
   port collisions and allocation failures. Never infer ownership from a counter.

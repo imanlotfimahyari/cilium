@@ -6,6 +6,40 @@
 
 #include "vtep_return_service_maps.h"
 
+#if defined(IS_BPF_OVERLAY) || defined(VTEP_SERVICE_COLLECTOR)
+/* The non-tenant key ~0U in svc_ids holds {limit, used}. Every UDP
+ * reverse reservation owns one credit, including failed-delete retries.
+ * An absent budget blocks new UDP, never existing replies or TCP.
+ */
+static __always_inline struct vtep_tenant4 *vtep_udp_budget4(void)
+{
+	__u32 key = ~0U;
+
+	return map_lookup_elem(&cilium_vtep_svc_ids, &key);
+}
+
+static __always_inline bool vtep_udp_charge4(struct vtep_tenant4 *budget)
+{
+	if (!budget)
+		return false;
+	for (int i = 0; i < 4; i++) {
+		__u32 used = __sync_val_compare_and_swap(&budget->udp_used, 0, 0);
+
+		if (used >= budget->udp_limit)
+			return false;
+		if (__sync_val_compare_and_swap(&budget->udp_used, used, used + 1) == used)
+			return true;
+	}
+	return false;
+}
+
+static __always_inline void vtep_udp_release4(struct vtep_tenant4 *budget)
+{
+	if (budget)
+		__sync_fetch_and_sub(&budget->udp_used, 1);
+}
+#endif
+
 #define VTEP_SERVICE_ACK_VALID (1ULL << 63)
 #define VTEP_SERVICE_OPENING (1ULL << 63)
 /* A SYN-ACK alone proves no client received it. Keep a reclaimable
@@ -206,6 +240,7 @@ vtep_service_collect_one4(void *map, const struct vtep_service_reply4 *reply,
 {
 	const struct vtep_service_snat4 *forward;
 	__u64 state = vtep_service_state4(binding);
+	bool udp = binding->request.protocol == IPPROTO_UDP;
 
 	if (!state || state == VTEP_SERVICE_COLLECTING || (state & ~VTEP_SERVICE_PENDING) > *now)
 		return 0;
@@ -237,6 +272,8 @@ release_reply:
 	if (map_delete_elem(map, reply))
 		__sync_val_compare_and_swap(&binding->lifecycle, VTEP_SERVICE_COLLECTING,
 					    VTEP_SERVICE_RETRY_REVERSE);
+	else if (udp)
+		vtep_udp_release4(vtep_udp_budget4());
 	return 0;
 }
 

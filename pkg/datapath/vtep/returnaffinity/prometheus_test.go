@@ -19,13 +19,13 @@ func TestCapacityScrapeInvalidation(t *testing.T) {
 		if _, ok := ctx.Deadline(); !ok {
 			t.Fatal("unbounded inspection")
 		}
-		return CapacityReport{Complete: n == 1, Maps: []CapacityMap{{Name: ServiceForwardMap, Stage: "service_nat", ObservedHeadroom: new(uint32(0))}, {Name: SocketOwnerMap}}, Counters: map[string]uint64{"cookie_rejected": 7}}
+		return CapacityReport{UDPHeadroom: new(uint32(0)), Complete: n == 1, Maps: []CapacityMap{{Name: ServiceForwardMap, Stage: "service_nat", ObservedHeadroom: new(uint32(0))}, {Name: SocketOwnerMap}}, Counters: map[string]uint64{"cookie_rejected": 7}}
 	}}
 	r := prometheus.NewPedanticRegistry()
 	r.MustRegister(m)
 	for i := 0; i < 2; i++ {
 		fs, err := r.Gather()
-		if err != nil || len(fs) != 3 || n != 1 {
+		if err != nil || len(fs) != 4 || n != 1 {
 			t.Fatalf("invalid or repeated scan: %v %v %d", fs, err, n)
 		}
 		for _, f := range fs {

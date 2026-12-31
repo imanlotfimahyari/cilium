@@ -349,6 +349,7 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 		};
 		struct vtep_service_snat4 snat = { .backend_node = backend_node };
 		const struct vtep_socket_peer *admission;
+		struct vtep_tenant4 *budget = NULL;
 
 		admission = map_lookup_elem(&cilium_vtep_peers4, &request->peer);
 		if (!admission)
@@ -358,9 +359,13 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 			return 0;
 		}
 
-		if (request->protocol == IPPROTO_UDP &&
-		    (admission->service_identity & VTEP_PEER_UDP_EXPIRY))
-			binding.lifecycle = vtep_service_deadline4() + VTEP_UDP_IDLE_NS;
+		if (request->protocol == IPPROTO_UDP) {
+			budget = vtep_udp_budget4();
+			if (!vtep_udp_charge4(budget))
+				goto recheck;
+			if (admission->service_identity & VTEP_PEER_UDP_EXPIRY)
+				binding.lifecycle = vtep_service_deadline4() + VTEP_UDP_IDLE_NS;
+		}
 
 		/* Reserve the reply tuple before publishing the forward mapping.
 		 * If another CPU wins the forward insertion, remove only our own
@@ -371,7 +376,8 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 			long err;
 
 			reply.router_port = bpf_htons(__snat_clamp_port_range(
-				VTEP_SERVICE_PORT_MIN, VTEP_SERVICE_PORT_MAX, (__u16)get_prandom_u32()));
+				VTEP_SERVICE_PORT_MIN, budget ? 14999 : VTEP_SERVICE_PORT_MAX,
+				(__u16)get_prandom_u32()));
 			err = map_update_elem(&cilium_vtep_svc_rev4, &reply, &binding, BPF_NOEXIST);
 			/* Only a port collision can be fixed by another random draw.
 			 * Recheck the forward map below for a concurrent winner.
@@ -387,13 +393,20 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 				 * mark a later reuse of this reply key for collection.
 				 */
 				reverse = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
-				if (reverse && map_delete_elem(&cilium_vtep_svc_rev4, &reply))
-					__sync_val_compare_and_swap(&reverse->lifecycle,
-								    binding.lifecycle,
-								    VTEP_SERVICE_RETRY_REVERSE);
+				if (reverse) {
+					if (map_delete_elem(&cilium_vtep_svc_rev4, &reply))
+						__sync_val_compare_and_swap(&reverse->lifecycle,
+									    binding.lifecycle,
+									    VTEP_SERVICE_RETRY_REVERSE);
+					else
+						vtep_udp_release4(budget);
+				}
 			}
 			break;
 		}
+		if (!snat.port)
+			vtep_udp_release4(budget);
+recheck:
 		found = map_lookup_elem(&cilium_vtep_svc_fwd4, request);
 		if (!found) {
 			vtep_event(reservation_failed);

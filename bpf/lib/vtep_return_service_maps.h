@@ -67,13 +67,15 @@ struct {
  * identity is never read from a tunnel option or an inner MAC.
  */
 struct vtep_tenant4 {
-	__u32 policy_id;
-	__u32 permissions;
+	union {
+		struct { __u32 policy_id, permissions; };
+		struct { __u32 udp_limit, udp_used; }; /* reserved key ~0U */
+	};
 };
 
 struct {
 	__uint(type, BPF_MAP_TYPE_HASH);
-	__uint(max_entries, 65); /* 64 tenants plus reserved ingress-router slot */
+	__uint(max_entries, 66); /* 64 tenants plus ingress-router and UDP budget slots */
 	__uint(pinning, LIBBPF_PIN_BY_NAME);
 	__type(key, __u32);
 	__type(value, struct vtep_tenant4);

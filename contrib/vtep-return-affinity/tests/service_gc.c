@@ -6,6 +6,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <errno.h>
+#include <stddef.h>
 #include <netinet/in.h>
 #define __u8 uint8_t
 #define __u16 uint16_t
@@ -30,7 +31,8 @@ static int remove_entry(void *map)
  releases++;
  return fail_reverse;
 }
-#define map_lookup_elem(m, k) (&fixture_forward)
+static struct vtep_tenant4 budget = {.udp_limit = 1};
+#define map_lookup_elem(m, k) ((void)(k), (m) == (void *)&cilium_vtep_svc_ids ? (void *)&budget : (void *)&fixture_forward)
 #define map_delete_elem(m, k) remove_entry(m)
 #define ktime_get_ns() 0
 #define for_each_map_elem(m, cb, arg, flags) ((void)(arg), 0)
@@ -117,8 +119,17 @@ int main(void)
  assert(binding.lifecycle == 300 && r.marked == 2);
  RUN();
  assert(deletes == 4 && releases == 4);
+ assert(!vtep_udp_charge4(NULL));
+ assert(vtep_udp_charge4(&budget));
+ assert(!vtep_udp_charge4(&budget));
  now = 301;
+ fail_reverse = 1;
  RUN();
- assert(deletes == 5 && releases == 5);
+ assert(deletes == 5 && releases == 5 && budget.udp_used == 1);
+ assert(!vtep_udp_charge4(&budget));
+ fail_reverse = 0;
+ RUN();
+ assert(deletes == 5 && releases == 6 && budget.udp_used == 0);
+ assert(vtep_udp_charge4(&budget));
  return 0;
 }

@@ -22,12 +22,14 @@ type capacityCollector struct {
 }
 
 var (
+	udpFree   = prometheus.NewDesc("cilium_vtep_return_udp_headroom", "Remaining UDP reservations before the shared map quota; port or map pressure can reject earlier.", nil, nil)
 	sampleOK  = prometheus.NewDesc("cilium_vtep_return_sample_complete", "Whether all canonical pins and counts passed inspection.", nil, nil)
 	freeSlots = prometheus.NewDesc("cilium_vtep_return_map_headroom", "Observed free entries, not reserved capacity.", []string{"map", "stage"}, nil)
 	events    = prometheus.NewDesc("cilium_vtep_return_events_total", "Kernel events by bounded reason; insert failures do not necessarily mean a full map.", []string{"reason"}, nil)
 )
 
 func (*capacityCollector) Describe(ch chan<- *prometheus.Desc) {
+	ch <- udpFree
 	ch <- sampleOK
 	ch <- freeSlots
 	ch <- events
@@ -50,6 +52,9 @@ func (m *capacityCollector) Collect(ch chan<- prometheus.Metric) {
 		return
 	}
 	ch <- prometheus.MustNewConstMetric(sampleOK, prometheus.GaugeValue, 1)
+	if r.UDPHeadroom != nil {
+		ch <- prometheus.MustNewConstMetric(udpFree, prometheus.GaugeValue, float64(*r.UDPHeadroom))
+	}
 	for _, item := range r.Maps {
 		if item.ObservedHeadroom != nil {
 			ch <- prometheus.MustNewConstMetric(freeSlots, prometheus.GaugeValue, float64(*item.ObservedHeadroom), item.Name, item.Stage)
