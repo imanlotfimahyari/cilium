@@ -123,39 +123,63 @@ type queueIdentity struct {
 	Program ebpf.ProgramID
 }
 
+type queueHook struct {
+	path, program string
+	attach        ebpf.AttachType
+	required      []string
+}
+
+// Keep attachment order, paths and required map bindings in one place.
+func (c *Controller) queueHooks(cookie uint64) []queueHook {
+	return []queueHook{
+		{c.cookieIngressPath(cookie), "cil_vtep_cookie_ingress", ebpf.AttachTCXIngress, []string{CookieACKMap, CookieLedgerMap, SocketOwnerMap, SocketControlMap}},
+		{c.queuePath(cookie), "cil_vtep_before_queue", ebpf.AttachTCXEgress, []string{CookiePacketMap, CookieLedgerMap, SocketControlMap}},
+	}
+}
+
+func (c *Controller) queueCollection(cookie uint64, hooks []queueHook) (*ebpf.Collection, error) {
+	if c.spec == nil {
+		return nil, fmt.Errorf("missing VTEP runtime template")
+	}
+	spec := c.spec.Copy()
+	selected := make(map[string]*ebpf.ProgramSpec, len(hooks))
+	for _, h := range hooks {
+		prog := spec.Programs[h.program]
+		if prog == nil {
+			return nil, fmt.Errorf("missing VTEP program %s", h.program)
+		}
+		selected[h.program] = prog
+	}
+	spec.Programs = selected
+	v := spec.Variables["vtep_queue_cookie"]
+	if v == nil {
+		return nil, fmt.Errorf("missing VTEP queue cookie")
+	}
+	if err := v.Set(cookie); err != nil {
+		return nil, err
+	}
+	replacements, err := c.bundle.MapReplacements(spec)
+	if err != nil {
+		return nil, err
+	}
+	return ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{MapReplacements: replacements})
+}
+
 func (c *Controller) installQueue(m membership) error {
 	ns, err := netns.OpenPinned(m.NamespacePath)
 	if err != nil {
 		return err
 	}
 	defer ns.Close()
-	spec := c.spec.Copy()
-	for name := range spec.Programs {
-		if name != "cil_vtep_before_queue" && name != "cil_vtep_cookie_ingress" {
-			delete(spec.Programs, name)
-		}
-	}
-	if err := spec.Variables["vtep_queue_cookie"].Set(m.Cookie); err != nil {
-		return err
-	}
-	replacements, err := c.bundle.MapReplacements(spec)
-	if err != nil {
-		return err
-	}
-	coll, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{MapReplacements: replacements})
+	hooks := c.queueHooks(m.Cookie)
+	coll, err := c.queueCollection(m.Cookie, hooks)
 	if err != nil {
 		return err
 	}
 	defer coll.Close()
 	// Both directions are installed before publishing namespace readiness.
 	// Preserve link identities on restart; never detach a live guard to update it.
-	for _, hook := range []struct {
-		path, program string
-		attach        ebpf.AttachType
-	}{
-		{c.cookieIngressPath(m.Cookie), "cil_vtep_cookie_ingress", ebpf.AttachTCXIngress},
-		{c.queuePath(m.Cookie), "cil_vtep_before_queue", ebpf.AttachTCXEgress},
-	} {
+	for _, hook := range hooks {
 		if err := os.MkdirAll(filepath.Dir(hook.path), 0700); err != nil {
 			return err
 		}
@@ -201,22 +225,37 @@ func (c *Controller) checkQueue(m membership) error {
 	if index != m.QueueIfindex {
 		return fmt.Errorf("CNI peer was replaced")
 	}
-	for _, hook := range []struct {
-		path, program string
-		attach        ebpf.AttachType
-		required      []string
-	}{
-		{c.queuePath(m.Cookie), "cil_vtep_before_queue", ebpf.AttachTCXEgress, []string{CookiePacketMap, CookieLedgerMap, SocketControlMap}},
-		{c.cookieIngressPath(m.Cookie), "cil_vtep_cookie_ingress", ebpf.AttachTCXIngress, []string{CookieACKMap, CookieLedgerMap, SocketOwnerMap, SocketControlMap}},
-	} {
-		if err := c.checkQueueHook(m.Cookie, index, hook.path, hook.program, hook.attach, hook.required); err != nil {
+	canonical := make(map[ebpf.MapID]string)
+	for name, m := range c.bundle.maps {
+		mi, err := m.Info()
+		if err != nil {
+			return err
+		}
+		id, ok := mi.ID()
+		if !ok {
+			return fmt.Errorf("canonical map identity unavailable")
+		}
+		canonical[id] = name
+	}
+	hooks := c.queueHooks(m.Cookie)
+	var candidate *ebpf.Collection
+	for _, hook := range hooks {
+		if _, known := c.queueIdentities[hook.path]; !known && candidate == nil {
+			candidate, err = c.queueCollection(m.Cookie, hooks)
+			if err != nil {
+				return err
+			}
+			defer candidate.Close()
+		}
+		if err := c.checkQueueHook(m.Cookie, index, hook, canonical, candidate); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func (c *Controller) checkQueueHook(cookie uint64, index int, path, program string, attach ebpf.AttachType, required []string) error {
+func (c *Controller) checkQueueHook(cookie uint64, index int, hook queueHook, canonical map[ebpf.MapID]string, candidate *ebpf.Collection) error {
+	path, program := hook.path, hook.program
 	l, err := link.LoadPinnedLink(path, nil)
 	if err != nil {
 		return fmt.Errorf("restore %s link: %w", program, err)
@@ -227,7 +266,7 @@ func (c *Controller) checkQueueHook(cookie uint64, index int, path, program stri
 		return err
 	}
 	tcx := info.TCX()
-	if tcx == nil || int(tcx.Ifindex) != index || ebpf.AttachType(tcx.AttachType) != attach {
+	if tcx == nil || int(tcx.Ifindex) != index || ebpf.AttachType(tcx.AttachType) != hook.attach {
 		return fmt.Errorf("%s link attachment changed", program)
 	}
 	if expected, ok := c.queueIdentities[path]; ok && expected != (queueIdentity{info.ID, info.Program}) {
@@ -248,18 +287,6 @@ func (c *Controller) checkQueueHook(cookie uint64, index int, path, program stri
 	ids, ok := pi.MapIDs()
 	if !ok {
 		return fmt.Errorf("%s map identities unavailable", program)
-	}
-	canonical := make(map[ebpf.MapID]string)
-	for name, m := range c.bundle.maps {
-		mi, err := m.Info()
-		if err != nil {
-			return err
-		}
-		id, ok := mi.ID()
-		if !ok {
-			return fmt.Errorf("canonical map identity unavailable")
-		}
-		canonical[id] = name
 	}
 	seen := make(map[string]bool)
 	constants := 0
@@ -291,7 +318,7 @@ func (c *Controller) checkQueueHook(cookie uint64, index int, path, program stri
 	if constants != 1 {
 		return fmt.Errorf("%s namespace constant unavailable", program)
 	}
-	for _, name := range required {
+	for _, name := range hook.required {
 		if !seen[name] {
 			return fmt.Errorf("%s missing canonical map %s", program, name)
 		}
@@ -300,27 +327,6 @@ func (c *Controller) checkQueueHook(cookie uint64, index int, path, program stri
 		// On warm restore, map shape and attachment alone do not prove the
 		// surviving guard still implements the reviewed packet path. Compare
 		// relocated code against a candidate bound to this exact namespace.
-		if c.spec == nil {
-			return fmt.Errorf("%s missing runtime template", program)
-		}
-		spec := c.spec.Copy()
-		for name := range spec.Programs {
-			if name != program {
-				delete(spec.Programs, name)
-			}
-		}
-		if err := spec.Variables["vtep_queue_cookie"].Set(cookie); err != nil {
-			return err
-		}
-		replacements, err := c.bundle.MapReplacements(spec)
-		if err != nil {
-			return err
-		}
-		candidate, err := ebpf.NewCollectionWithOptions(spec, ebpf.CollectionOptions{MapReplacements: replacements})
-		if err != nil {
-			return err
-		}
-		defer candidate.Close()
 		ci, err := candidate.Programs[program].Info()
 		if err != nil {
 			return err
@@ -428,7 +434,13 @@ func (c *Controller) collectRetiredLinks() error {
 		if m.Phase != "retired" || drained(m) != nil {
 			continue
 		}
-		for _, path := range []string{c.queuePath(cookie), c.cookieIngressPath(cookie), filepath.Join(c.cfg.Pins, "retired", strconv.FormatUint(cookie, 10))} {
+		hooks := c.queueHooks(cookie)
+		paths := make([]string, 0, len(hooks)+1)
+		for i := len(hooks) - 1; i >= 0; i-- {
+			paths = append(paths, hooks[i].path)
+		}
+		paths = append(paths, filepath.Join(c.cfg.Pins, "retired", strconv.FormatUint(cookie, 10)))
+		for _, path := range paths {
 			if err := os.Remove(path); err != nil && !missing(err) {
 				return err
 			}
@@ -447,8 +459,9 @@ func (c *Controller) collectRetiredLinks() error {
 		for cookie := range c.queuesLoaded {
 			if next.retired(cookie) {
 				delete(c.queuesLoaded, cookie)
-				delete(c.queueIdentities, c.queuePath(cookie))
-				delete(c.queueIdentities, c.cookieIngressPath(cookie))
+				for _, hook := range c.queueHooks(cookie) {
+					delete(c.queueIdentities, hook.path)
+				}
 			}
 		}
 	}
