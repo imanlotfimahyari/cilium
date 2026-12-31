@@ -87,11 +87,13 @@ static __always_inline struct handoff_counters *handoff_count(void)
 }
 
 #ifdef VTEP_SOCKET_INET6_FIXTURE
+#include "service6.h"
+
 /* Two isolated clients share an IPv6 address behind different IPv4 VTEPs. */
-static __always_inline bool fixture6_pair(const vtep_sock_ip_t *ip, bool reply)
+static __always_inline bool fixture6_pair(const vtep_sock_ip_t *ip, bool reply, bool vip)
 {
 	const struct vtep_socket_flow pair = {
-		.pod_addr.s6_addr32 = { bpf_htonl(0x20010db8), 0, 0, bpf_htonl(10) },
+		.pod_addr.s6_addr32 = { bpf_htonl(0x20010db8), 0, 0, bpf_htonl(vip ? 11 : 10) },
 		.client_addr.s6_addr32 = { bpf_htonl(0x20010db8), 0, 0, bpf_htonl(9) },
 	};
 
@@ -144,8 +146,12 @@ static __always_inline int handoff_ingress(struct __sk_buff *ctx, bool tunneled)
 	if (ctx_load_bytes(ctx, 0, &eth, sizeof(eth)) < 0 || eth.h_proto != bpf_htons(ETH_P_IPV6))
 		return TC_ACT_OK;
 	if (!tunneled || ctx_load_bytes(ctx, sizeof(eth), &ip, sizeof(ip)) < 0 ||
-	    !vtep_sock_tcp(&ip) || !fixture6_pair(&ip, false) ||
-	    ctx_load_bytes(ctx, sizeof(eth) + sizeof(ip), &tcp, sizeof(tcp)) < 0)
+	    !fixture6_load(ctx, &ip, &tcp) || !tcp.source)
+		return TC_ACT_SHOT;
+	bool vip = fixture6_pair(&ip, false, true);
+
+	if (vip ? tcp.dest != bpf_htons(8443) :
+	    (!fixture6_pair(&ip, false, false) || tcp.dest != bpf_htons(8080)))
 		return TC_ACT_SHOT;
 #else
 	if (ctx_load_bytes(ctx, 0, &eth, sizeof(eth)) < 0 || eth.h_proto != bpf_htons(ETH_P_IP))
@@ -172,6 +178,19 @@ static __always_inline int handoff_ingress(struct __sk_buff *ctx, bool tunneled)
 		pod_mac[i] = handoff_pod_mac[i];
 	if (eth_store_daddr(ctx, pod_mac, 0) < 0)
 		return TC_ACT_SHOT;
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	if (vip || ip.nexthdr == IPPROTO_UDP) {
+		struct fixture6_binding flow = {
+			.peer = peer, .client = tcp.source, .vip = vip, .proto = ip.nexthdr,
+		};
+		int alias = fixture6_reserve(&flow, ip.nexthdr == IPPROTO_UDP || (tcp.syn && !tcp.ack));
+
+		if (alias < 0 || !fixture6_nat(ctx, &flow, bpf_htons(alias), false))
+			return TC_ACT_SHOT;
+	} else if (fixture6_reserved(port)) {
+		return TC_ACT_SHOT;
+	}
+#endif
 	if (tcp.syn && !tcp.ack) {
 		ret = vtep_socket_admit4(ctx, handoff_netns_cookie,
 					tunneled ? VTEP_SOCKET_TUNNEL : VTEP_SOCKET_NATIVE, peer, true);
@@ -301,8 +320,8 @@ int handoff_from_pod(struct __sk_buff *ctx)
 	if (ctx->protocol != bpf_htons(ETH_P_IPV6))
 		return TC_ACT_OK;
 	if (ctx_load_bytes(ctx, sizeof(struct ethhdr), &ip, sizeof(ip)) < 0 ||
-	    !vtep_sock_tcp(&ip) || !fixture6_pair(&ip, true) ||
-	    ctx_load_bytes(ctx, sizeof(struct ethhdr) + sizeof(ip), &tcp, sizeof(tcp)) < 0)
+	    !fixture6_pair(&ip, true, false) || !fixture6_load(ctx, &ip, &tcp) ||
+	    tcp.source != bpf_htons(8080))
 		return TC_ACT_SHOT;
 #else
 	if (ctx_load_bytes(ctx, sizeof(struct ethhdr), &ip, sizeof(ip)) < 0 ||
@@ -313,8 +332,33 @@ int handoff_from_pod(struct __sk_buff *ctx)
 		return TC_ACT_SHOT;
 #endif
 	port = bpf_ntohs(tcp.dest);
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	const struct fixture6_binding *slot = NULL;
+
+	if (fixture6_reserved(port)) {
+		slot = map_lookup_elem(&handoff6_reverse, &port);
+		if (!slot || slot->proto != ip.nexthdr)
+			return TC_ACT_SHOT;
+		port = bpf_ntohs(slot->client);
+	}
+	verdict = map_lookup_elem(&handoff_policy, &port);
+	if (!verdict || !(*verdict & 2))
+		return TC_ACT_SHOT;
+	if (ip.nexthdr == IPPROTO_UDP) {
+		if (!slot)
+			return TC_ACT_SHOT;
+		peer = slot->peer;
+		action = VTEP_SOCKET_REDIRECT;
+	} else {
+		action = vtep_socket_reply4(ctx, handoff_netns_cookie, true, &peer);
+	}
+	if (action != VTEP_SOCKET_REDIRECT ||
+	    (slot && (peer != slot->peer || !fixture6_nat(ctx, slot, tcp.dest, true))))
+		return TC_ACT_SHOT;
+#else
 	verdict = map_lookup_elem(&handoff_policy, &port);
 	action = vtep_socket_reply4(ctx, handoff_netns_cookie, verdict && (*verdict & 2), &peer);
+#endif
 	for (int i = 0; i < ETH_ALEN; i++)
 		pod_mac[i] = handoff_pod_mac[i];
 	if (action != VTEP_SOCKET_DROP && eth_store_saddr(ctx, pod_mac, 0) < 0)

@@ -1178,7 +1178,7 @@ func TestPrivilegedSocketHandoff(t *testing.T) {
 }
 
 // TestPrivilegedDirectIPv6 exercises IPv6 over IPv4 VTEPs in the isolated
-// handoff driver. No agent, Service translation or production policy is used.
+// handoff driver. It includes local Service translation with test policy only.
 func TestPrivilegedDirectIPv6(t *testing.T) {
 	testutils.PrivilegedTest(t)
 	object := os.Getenv("VTEP_RETURN_HANDOFF6_OBJECT")
@@ -1243,6 +1243,7 @@ func TestPrivilegedDirectIPv6(t *testing.T) {
 			for _, i := range []int{1, 0, 1} {
 				transferHandoff(t, clients[i], servers[i], fmt.Sprintf("peer-%d", i))
 			}
+			f.checkServices6(t, client, pod)
 		})
 	}
 }

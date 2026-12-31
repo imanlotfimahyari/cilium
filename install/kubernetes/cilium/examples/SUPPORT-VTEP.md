@@ -401,12 +401,19 @@ compilation and option-parser tests alone do not prove early delivery.
 
 `run_spike.py` builds `socket_handoff6.o`. Add `--handoff6-object PATH`
 to a veth VM run with `--live-tests`. The runner requires both VXLAN and
-Geneve subtests of `TestPrivilegedDirectIPv6`. The private fixture uses IPv6
-TCP inside an IPv4 tunnel. Two peers use the same client address and different
-ports. The test checks the actual socket cookie, selected peer, client address
-and return data. It uses a test policy map, fixed IPv6 endpoints, no extension
-headers, no early data and a separate ticket ABI. Do not load it into the
-agent. The production chart and agent remain IPv4-only.
+Geneve subtests of `TestPrivilegedDirectIPv6`. The fixture uses IPv6
+inside IPv4 tunnels. In addition to direct TCP, it exercises a fixed VIP
+on port 8443 (TCP/UDP) pointing to a single local backend on port 8080,
+plus direct UDP. Two peers use identical client addresses and ports.
+The driver translates the source port, keeps the client address, and checks
+the TCP socket owner on return. UDP uses the immutable reverse binding.
+The tests check both reply paths, UDP policy denial and retry.
+
+This is an isolated driver with a test policy map and separate ticket ABI.
+It reserves ports 10000–14095 (eight probes, no eviction or reuse until VM
+teardown). It does not handle extension headers, early data, Kubernetes
+Service discovery or remote IPv6 backends. Do not load it into the agent.
+The chart and agent remain IPv4-only for return affinity.
 
 For remote IPv4 TCP client preservation use `--require-remote-preservation`
 with `--live-tests`, `--service-core-object`, `--service-overlay-object` and
