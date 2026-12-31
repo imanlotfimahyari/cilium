@@ -329,6 +329,15 @@ between polls can be missed. This trusts the participating agents and secures
 only the control channel; it does not encrypt data traffic. Loopback transport
 tests do not establish multi-node behavior. Measure polling costs before use.
 
+When the relay is enabled, `cilium_vtep_return_close_observations_total`
+counts candidate bindings per poll by `outcome`, not distinct flows. A busy
+connection can contribute many `live` samples. `missing` (no matching witness)
+and `unproven_close` (no matching live predecessor) cannot start cleanup.
+Check the allowlist for `unlisted_node`, transport and credentials for
+`query_failed` (including skipped candidates on that node), and ingress
+state for `apply_failed`. Only `accepted` starts the quiet period; this
+counter does not measure freed slots. No flow identifiers are exported.
+
 **Manual alternative.** Run from this directory on a trusted administration host with Python 3 and
 kubectl access to both agent pods. Supply explicit context and pod names.
 Use only when the backend pod's host IP is its IPv4 tunnel endpoint.

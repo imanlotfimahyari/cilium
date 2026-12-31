@@ -24,7 +24,10 @@ import (
 
 	"github.com/cilium/ebpf"
 	"github.com/cilium/hive/cell"
+	"github.com/prometheus/client_golang/prometheus"
 	"github.com/spf13/pflag"
+
+	"github.com/cilium/cilium/pkg/metrics"
 )
 
 // One bounded query per backend at a time. Only the ingress owns bindings;
@@ -59,6 +62,8 @@ type closeRelay struct {
 	instance   [16]byte
 	lookup     func([]relayKey) ([]uint64, error)
 	previous   map[relayProof]relayObservation
+	outcomes   *prometheus.CounterVec
+	apply      func(string, string) error
 }
 
 func registerCloseRelay(lc cell.Lifecycle, cfg relayConfig, c *Controller) error {
@@ -75,8 +80,19 @@ func registerCloseRelay(lc cell.Lifecycle, cfg relayConfig, c *Controller) error
 			if err != nil {
 				return fmt.Errorf("VTEP close relay: %w", err)
 			}
-			stop, err = r.start()
-			return err
+			if err := metrics.Register(r.outcomes); err != nil {
+				return err
+			}
+			shutdown, err := r.start()
+			if err != nil {
+				metrics.Unregister(r.outcomes)
+				return err
+			}
+			stop = func() {
+				shutdown()
+				metrics.Unregister(r.outcomes)
+			}
+			return nil
 		},
 		OnStop: func(cell.HookContext) error {
 			if stop != nil {
@@ -146,6 +162,8 @@ func loadRelay(dir string, c *Controller) (*closeRelay, error) {
 	delete(r.allowed, local)
 	rand.Read(r.instance[:])
 	r.lookup = c.lookupWitnesses
+	r.apply = c.applyClose
+	r.outcomes = newRelayOutcomes()
 	return r, nil
 }
 
@@ -262,6 +280,36 @@ func (r *closeRelay) observe(next map[relayProof]relayObservation, p relayProof,
 	return ok && old == o
 }
 
+func newRelayOutcomes() *prometheus.CounterVec {
+	return prometheus.NewCounterVec(prometheus.CounterOpts{
+		Name: "cilium_vtep_return_close_observations_total",
+		Help: "Remote TCP binding observations by outcome, including repeated polls. Accepted starts a quiet period, not immediate deletion.",
+	}, []string{"outcome"})
+}
+
+// Count one outcome per candidate, never label by address, socket or flow.
+func (r *closeRelay) reconcile(next map[relayProof]relayObservation, boot string, p relayProof, id [16]byte, raw uint64) error {
+	var err error
+	var outcome string
+	switch {
+	case r.observe(next, p, id, raw):
+		err = r.apply(boot, hex.EncodeToString(p[:]))
+		if err == nil {
+			outcome = "accepted"
+		} else {
+			outcome = "apply_failed"
+		}
+	case raw&^closedBit == 0 || id == [16]byte{}:
+		outcome = "missing"
+	case raw&closedBit != 0:
+		outcome = "unproven_close"
+	default:
+		outcome = "live"
+	}
+	r.outcomes.WithLabelValues(outcome).Inc()
+	return err
+}
+
 func (r *closeRelay) poll(ctx context.Context) error {
 	next := make(map[relayProof]relayObservation)
 	defer func() { r.previous = next }()
@@ -282,6 +330,8 @@ func (r *closeRelay) poll(ctx context.Context) error {
 			node := netip.AddrFrom4([4]byte(p[24:28]))
 			if r.allowed[node] {
 				byNode[node] = append(byNode[node], p)
+			} else {
+				r.outcomes.WithLabelValues("unlisted_node").Inc()
 			}
 		}
 	}
@@ -299,6 +349,7 @@ func (r *closeRelay) poll(ctx context.Context) error {
 			}
 			id, cookies, err := r.query(ctx, node, keys)
 			if err != nil {
+				r.outcomes.WithLabelValues("query_failed").Add(float64(len(batch) + len(proofs)))
 				failed++
 				break
 			}
@@ -306,10 +357,8 @@ func (r *closeRelay) poll(ctx context.Context) error {
 				if ctx.Err() != nil {
 					return ctx.Err()
 				}
-				if r.observe(next, p, id, cookies[i]) {
-					if err := r.controller.applyClose(boot, hex.EncodeToString(p[:])); err != nil {
-						failed++
-					}
+				if err := r.reconcile(next, boot, p, id, cookies[i]); err != nil {
+					failed++
 				}
 			}
 		}

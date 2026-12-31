@@ -10,6 +10,7 @@ import (
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
 	"math/big"
 	"net"
 	"net/netip"
@@ -17,6 +18,8 @@ import (
 	"path/filepath"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus"
 )
 
 func TestCloseRelayEvidence(t *testing.T) {
@@ -173,4 +176,48 @@ func TestCloseRelayTLS(t *testing.T) {
 	request(false)
 	server.config.Certificates = []tls.Certificate{local("127.0.0.4", 7)}
 	request(false)
+}
+
+func TestRelayObservationOutcomes(t *testing.T) {
+	k, v := notificationSample()
+	p, _ := closeProof(k, v[:])
+	id := [16]byte{42}
+	applied := 0
+	r := closeRelay{outcomes: newRelayOutcomes(), apply: func(boot, proof string) error {
+		applied++
+		if boot != "epoch" || len(proof) != 80 {
+			t.Fatal("invalid observation submitted")
+		}
+		if applied > 1 {
+			return errors.New("stale allocation")
+		}
+		return nil
+	}}
+	reg := prometheus.NewPedanticRegistry()
+	reg.MustRegister(r.outcomes)
+	for i, raw := range []uint64{3, 0, closedBit | 3, 4, closedBit | 4, closedBit | 4, 5, closedBit | 5} {
+		next := make(map[relayProof]relayObservation)
+		if err := r.reconcile(next, "epoch", p, id, raw); (err != nil) != (i == 7) {
+			t.Fatalf("unexpected application result at %d: %v", i, err)
+		}
+		r.previous = next
+	}
+	fs, err := reg.Gather()
+	if err != nil || len(fs) != 1 || applied != 2 {
+		t.Fatalf("gather: %v, applications: %d", err, applied)
+	}
+	want := map[string]float64{"live": 3, "missing": 1, "unproven_close": 2, "accepted": 1, "apply_failed": 1}
+	for _, m := range fs[0].Metric {
+		if len(m.Label) != 1 || m.Label[0].GetName() != "outcome" {
+			t.Fatal("unexpected dimensions", m)
+		}
+		key := m.Label[0].GetValue()
+		if want[key] != m.GetCounter().GetValue() {
+			t.Fatal("wrong outcome count", m)
+		}
+		delete(want, key)
+	}
+	if len(want) != 0 {
+		t.Fatal("missing outcomes", want)
+	}
 }
