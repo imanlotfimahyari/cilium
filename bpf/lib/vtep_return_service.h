@@ -63,14 +63,36 @@ static __always_inline __u32 vtep_service_peer_identity4(const struct vtep_socke
 	return id ? id : WORLD_ID;
 }
 
-/* Slot zero is never a tenant. One ingress router owns the translated
- * port space for preserved clients on the whole deployment. */
-static __always_inline __be32 vtep_preserve_router4(void)
+/* A second ingress divides the translated TCP port space into two
+ * immutable partitions. The port selects a candidate, never authority:
+ * both relay directions still require the corresponding node identity.
+ */
+#define VTEP_SERVICE_PORT_SPLIT 15000
+
+static __always_inline const struct vtep_tenant4 *vtep_routers4(void)
 {
 	__u32 zero = 0;
-	const struct vtep_tenant4 *cfg = map_lookup_elem(&cilium_vtep_svc_ids, &zero);
 
-	return cfg && !cfg->permissions ? (__be32)cfg->policy_id : 0;
+	return map_lookup_elem(&cilium_vtep_svc_ids, &zero);
+}
+
+static __always_inline __be32 vtep_preserve_router4(__be16 port)
+{
+	const struct vtep_tenant4 *cfg = vtep_routers4();
+
+	if (!cfg || !cfg->primary || !vtep_service_port4(port))
+		return 0;
+	return cfg->secondary && bpf_ntohs(port) >= VTEP_SERVICE_PORT_SPLIT ?
+	       cfg->secondary : cfg->primary;
+}
+
+static __always_inline bool vtep_preserve_ingress4(__be32 router, bool local)
+{
+	const struct vtep_tenant4 *cfg = vtep_routers4();
+
+	if (!cfg)
+		return local;
+	return router && (router == cfg->primary || router == cfg->secondary);
 }
 
 static __always_inline bool vtep_client_prefix4(__be32 addr)
@@ -129,8 +151,11 @@ vtep_vxlan_relay4(struct __ctx_buff *ctx, const struct iphdr *ip4)
 	info = lookup_ip4_remote_endpoint(ip4->saddr, 0);
 	if (ip4->protocol == IPPROTO_TCP && (!info || identity_is_world(info->sec_identity)) &&
 	    vtep_client_prefix4(ip4->saddr) && !vtep_service_external_peer4(ctx, WORLD_ID)) {
-		__be32 router = vtep_preserve_router4();
+		__be32 router;
 
+		if (ctx_load_bytes(ctx, ETH_HLEN + ipv4_hdrlen(ip4), &port, sizeof(port)) < 0)
+			return DROP_INVALID;
+		router = vtep_preserve_router4(port);
 		if (router && router != CONFIG(router_ipv4).be32)
 			info = lookup_ip4_remote_endpoint(router, 0);
 	}
@@ -257,9 +282,13 @@ vtep_service_ingress4(struct __ctx_buff *ctx, const struct iphdr *ip4,
 		    (info && !identity_is_world(info->sec_identity)) ||
 		    !vtep_client_prefix4(ip4->saddr) || vtep_service_external_peer4(ctx, *identity))
 			return CTX_ACT_OK;
-		ingress_router = vtep_preserve_router4();
-		if (!ingress_router || ingress_router == CONFIG(router_ipv4).be32)
+		if (ctx_load_bytes(ctx, ETH_HLEN + ipv4_hdrlen(ip4), &ports, sizeof(ports)) < 0)
+			return DROP_INVALID;
+		ingress_router = vtep_preserve_router4(ports.source);
+		if (!ingress_router)
 			return CTX_ACT_OK;
+		if (ingress_router == CONFIG(router_ipv4).be32)
+			return DROP_INVALID_IDENTITY;
 	}
 
 	if (ctx_load_bytes(ctx, ETH_HLEN + ipv4_hdrlen(ip4), &ports, sizeof(ports)) < 0)
@@ -350,6 +379,7 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 		struct vtep_service_snat4 snat = { .backend_node = backend_node };
 		const struct vtep_socket_peer *admission;
 		struct vtep_tenant4 *budget = NULL;
+		__u16 low = VTEP_SERVICE_PORT_MIN, high = VTEP_SERVICE_PORT_MAX;
 
 		admission = map_lookup_elem(&cilium_vtep_peers4, &request->peer);
 		if (!admission)
@@ -360,11 +390,25 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 		}
 
 		if (request->protocol == IPPROTO_UDP) {
+			high = VTEP_SERVICE_PORT_SPLIT - 1;
 			budget = vtep_udp_budget4();
 			if (!vtep_udp_charge4(budget))
 				goto recheck;
 			if (admission->service_identity & VTEP_PEER_UDP_EXPIRY)
 				binding.lifecycle = vtep_service_deadline4() + VTEP_UDP_IDLE_NS;
+		}
+
+		if (request->preserve) {
+			const struct vtep_tenant4 *routers = vtep_routers4();
+
+			if (routers && routers->secondary) {
+				if (routers->primary == CONFIG(router_ipv4).be32)
+					high = VTEP_SERVICE_PORT_SPLIT - 1;
+				else if (routers->secondary == CONFIG(router_ipv4).be32)
+					low = VTEP_SERVICE_PORT_SPLIT;
+				else
+					return 0;
+			}
 		}
 
 		/* Reserve the reply tuple before publishing the forward mapping.
@@ -376,7 +420,7 @@ vtep_service_reserve4(const struct vtep_service_request4 *request, __be32 router
 			long err;
 
 			reply.router_port = bpf_htons(__snat_clamp_port_range(
-				VTEP_SERVICE_PORT_MIN, budget ? 14999 : VTEP_SERVICE_PORT_MAX,
+				low, high,
 				(__u16)get_prandom_u32()));
 			err = map_update_elem(&cilium_vtep_svc_rev4, &reply, &binding, BPF_NOEXIST);
 			/* Only a port collision can be fixed by another random draw.

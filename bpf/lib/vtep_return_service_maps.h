@@ -69,6 +69,7 @@ struct {
 struct vtep_tenant4 {
 	union {
 		struct { __u32 policy_id, permissions; };
+		struct { __be32 primary, secondary; }; /* reserved key 0 */
 		struct { __u32 udp_limit, udp_used; }; /* reserved key ~0U */
 	};
 };

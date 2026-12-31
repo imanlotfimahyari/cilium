@@ -168,11 +168,12 @@ def main():
             p.error("--handoff6-object requires --live-tests and veth")
         args.require_test.extend(["TestPrivilegedDirectIPv6/geneve=false", "TestPrivilegedDirectIPv6/geneve=true"])
     if args.require_remote_preservation:
-        if not (args.live_tests and args.service_core_object and args.service_overlay_object and args.runtime_object):
-            p.error("--require-remote-preservation requires live tests, both Service objects and the runtime object")
+        if not (args.live_tests and args.service_core_object and args.service_overlay_object and args.runtime_object and args.cookie_runtime_object):
+            p.error("--require-remote-preservation requires live tests, both Service objects, --runtime-object and --cookie-runtime-object")
         args.require_test.extend(
-            f"TestPrivileged{overlay}RemoteService/remote-preserved-client-cookies={cookies}"
+            f"TestPrivileged{overlay}RemoteService/remote-preserved-client-cookies={cookies}{partition}"
             for overlay in ("VXLAN", "Geneve") for cookies in ("false", "true")
+            for partition in ("", "-Primary", "-Secondary")
         )
     if args.handoff_object and not args.live_tests:
         p.error("--handoff-object requires --live-tests")

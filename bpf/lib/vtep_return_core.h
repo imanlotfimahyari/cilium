@@ -200,17 +200,19 @@ vtep_core_reply4(struct __ctx_buff *ctx, struct trace_ctx *trace)
 			return DROP_NAT_NO_MAPPING;
 		if (gateway->service_identity & VTEP_PEER_PRESERVE) {
 #if defined(ENABLE_VTEP_RETURN_SERVICE_AFFINITY) && defined(IS_BPF_LXC)
-			__be32 ingress = vtep_preserve_router4();
+			__be32 ingress;
 			const struct remote_endpoint_info *node;
 			struct iphdr ip;
 			__be16 port;
 			union macaddr source = CONFIG(interface_mac);
 
-			if (!ingress || ingress == CONFIG(router_ipv4).be32 ||
-			    ctx_load_bytes(ctx, ETH_HLEN, &ip, sizeof(ip)) < 0 ||
+			if (ctx_load_bytes(ctx, ETH_HLEN, &ip, sizeof(ip)) < 0 ||
 			    ip.ihl != 5 || !vtep_client_prefix4(ip.daddr) ||
 			    ctx_load_bytes(ctx, ETH_HLEN + sizeof(ip) + 2, &port, sizeof(port)) < 0 ||
 			    !vtep_service_port4(port))
+				return DROP_NAT_NO_MAPPING;
+			ingress = vtep_preserve_router4(port);
+			if (!ingress || ingress == CONFIG(router_ipv4).be32)
 				return DROP_NAT_NO_MAPPING;
 			node = lookup_ip4_remote_endpoint(ingress, 0);
 			if (!node || !identity_is_remote_node(node->sec_identity) ||

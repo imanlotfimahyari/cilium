@@ -43,10 +43,13 @@
   {{- if and .Values.vtep.experimentalReturnAffinity.directUDPPort (or (not .Values.vtep.experimentalReturnAffinity.udp) (and (empty $reserved) (empty $local))) }}
     {{- fail "directUDPPort requires udp=true and explicit tenant assignments" }}
   {{- end }}
-  {{- if and .Values.vtep.experimentalReturnAffinity.preserveRouter (not .Values.vtep.experimentalReturnAffinity.preserveClientIP) }}
+  {{- if and $aff.preserveRouterSecondary (or (not $aff.preserveRouter) (eq $aff.preserveRouterSecondary $aff.preserveRouter)) }}
+    {{- fail "preserveRouterSecondary requires a distinct preserveRouter" }}
+  {{- end }}
+  {{- if and $aff.preserveRouter (not $aff.preserveClientIP) }}
     {{- fail "preserveRouter requires preserveClientIP=true" }}
   {{- end }}
-  {{- range $k := list "vtep-close-relay-dir" "vtep-preserve-router" "vtep-direct-udp-end" "vtep-remote-direct-udp" "vtep-direct-udp-port" "vtep-service-local-tenants" "vtep-service-remote-udp" "vtep-service-udp-expiry" "vtep-tcp-fast-open" "vtep-service-preserve-client-ip" "vtep-service-udp" "vtep-service-map-max" "vtep-service-node-port" "vtep-service-cluster-ip" "vtep-draining-peers" }}
+  {{- range $k := list "vtep-preserve-router-secondary" "vtep-close-relay-dir" "vtep-preserve-router" "vtep-direct-udp-end" "vtep-remote-direct-udp" "vtep-direct-udp-port" "vtep-service-local-tenants" "vtep-service-remote-udp" "vtep-service-udp-expiry" "vtep-tcp-fast-open" "vtep-service-preserve-client-ip" "vtep-service-udp" "vtep-service-map-max" "vtep-service-node-port" "vtep-service-cluster-ip" "vtep-draining-peers" }}
     {{- if hasKey $.Values.extraConfig $k }}
       {{- fail (printf "configure %s via vtep.experimentalReturnAffinity" $k) }}
     {{- end }}

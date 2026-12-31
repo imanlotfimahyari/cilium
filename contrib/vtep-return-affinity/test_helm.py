@@ -110,6 +110,17 @@ class HelmAffinityTests(unittest.TestCase):
         opts.update(preserveRouter="2001:db8::1")
         self.assertNotEqual(self.render(values, check=False).returncode, 0)
 
+    def test_two_preserve_routers(self):
+        values = self.enabled()
+        opts = values["vtep"]["experimentalReturnAffinity"]
+        opts.update(preserveClientIP=True, preserveRouterSecondary="192.0.2.101")
+        for primary in ("", "192.0.2.101"):
+            opts["preserveRouter"] = primary
+            self.assertIn("requires a distinct preserveRouter", self.render(values, check=False).stderr)
+        opts["preserveRouter"] = "192.0.2.100"
+        config = yaml.safe_load(self.render(values).stdout)["data"]
+        self.assertEqual(config["vtep-preserve-router-secondary"], "192.0.2.101")
+
     def test_direct_udp(self):
         values = self.enabled()
         opts = values["vtep"]["experimentalReturnAffinity"]

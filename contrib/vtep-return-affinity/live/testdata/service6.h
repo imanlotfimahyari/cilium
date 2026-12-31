@@ -1,5 +1,6 @@
 /* SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause) */
 /* Copyright Authors of Cilium */
+// This file was not reviewed by a human before submission.
 
 /* Single-backend, fixed IPv6 client/pod/VIP fixture. Reverse slots are
  * immutable until teardown. Never reuse a port for a different owner.
@@ -77,7 +78,7 @@ static __always_inline bool fixture6_nat(struct __sk_buff *ctx, const struct fix
 	const __u32 off = sizeof(struct ethhdr) + sizeof(struct ipv6hdr);
 	bool udp = flow->proto == IPPROTO_UDP;
 	__u32 check = off + (udp ? offsetof(struct udphdr, check) : offsetof(struct tcphdr, check));
-	__u64 flags = udp ? BPF_F_MARK_MANGLED_0 : 0;
+	__u32 flags = udp ? BPF_F_MARK_MANGLED_0 : 0;
 	__be16 from = reply ? alias : flow->client;
 	__be16 to = reply ? flow->client : alias;
 

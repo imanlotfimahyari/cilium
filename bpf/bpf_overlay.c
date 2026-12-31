@@ -264,7 +264,7 @@ overlay_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 ide
 
 	if (preserved && (ip4->protocol != IPPROTO_TCP || identity_is_reserved(identity) ||
 			  !vtep_client_prefix4(ip4->daddr) ||
-			  vtep_preserve_router4() != CONFIG(router_ipv4).be32))
+			  !vtep_preserve_ingress4(CONFIG(router_ipv4).be32, false)))
 		return CTX_ACT_OK;
 	if (ip4->protocol != IPPROTO_TCP && ip4->protocol != IPPROTO_UDP)
 		return CTX_ACT_OK;
@@ -276,6 +276,8 @@ overlay_vtep_service_reply4(struct __ctx_buff *ctx, struct iphdr *ip4, __u32 ide
 	reply = vtep_service_reply_key4(&tuple);
 	if (!vtep_service_port4(reply.router_port))
 		return CTX_ACT_OK;
+	if (preserved && vtep_preserve_router4(reply.router_port) != CONFIG(router_ipv4).be32)
+		return DROP_NAT_NO_MAPPING;
 
 	binding = map_lookup_elem(&cilium_vtep_svc_rev4, &reply);
 	/* Do not intercept ordinary UDP to unreserved router ports. */

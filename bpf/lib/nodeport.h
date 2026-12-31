@@ -2519,12 +2519,9 @@ static __always_inline int nodeport_svc_lb4(struct __ctx_buff *ctx,
 		if (vtep_request.peer) {
 			if (IS_ERR(ret) || cluster_id)
 				return IS_ERR(ret) ? ret : DROP_INVALID_CLUSTER_ID;
-			if (vtep_request.preserve) {
-				__be32 ingress = vtep_preserve_router4();
-
-				if (ingress ? ingress != CONFIG(router_ipv4).be32 : !backend_local)
-					return DROP_NO_TUNNEL_ENDPOINT;
-			}
+			if (vtep_request.preserve &&
+			    !vtep_preserve_ingress4(CONFIG(router_ipv4).be32, !!backend_local))
+				return DROP_NO_TUNNEL_ENDPOINT;
 			vtep_request.backend = tuple->daddr;
 			vtep_request.backend_port = tuple->sport;
 			return nodeport_vtep_service4(ctx, &vtep_request, l4_off, vtep_tcp_len, backend_local);

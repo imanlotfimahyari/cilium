@@ -61,9 +61,15 @@ func serviceCases(t *testing.T, geneve, remote bool) {
 	}
 	if remote {
 		for _, cookies := range []bool{false, true} {
-			t.Run(fmt.Sprintf("remote-preserved-client-cookies=%t", cookies), func(t *testing.T) {
-				remoteService(t, geneve, cookies, serviceFrontend{"Preserve", 1<<5 | 1<<6, 1 << 12})
-			})
+			for _, profile := range []string{"Preserve", "Primary", "Secondary"} {
+				name := fmt.Sprintf("remote-preserved-client-cookies=%t", cookies)
+				if profile != "Preserve" {
+					name += "-" + profile
+				}
+				t.Run(name, func(t *testing.T) {
+					remoteService(t, geneve, cookies, serviceFrontend{profile, 1<<5 | 1<<6, 1 << 12})
+				})
+			}
 		}
 		for _, udp := range []serviceFrontend{
 			{"LoadBalancer", 1<<5 | 1<<6, 1 << 11},
@@ -105,7 +111,7 @@ func exerciseService(t *testing.T, cookies bool, frontend serviceFrontend, entry
 	if cookies {
 		runtime = forceServiceOrDirectCookies(t, backend)
 	}
-	if frontend.name == "Preserve" {
+	if frontend.permission&(1<<12) != 0 {
 		router = netip.MustParseAddr("203.0.113.9")
 	}
 	checkServicePeers(t, frontend, entry, backend, in, out, router, vip)
@@ -151,9 +157,17 @@ func remoteService(t *testing.T, geneve, cookies bool, frontend serviceFrontend)
 	ingressOverlay := attachServiceOverlay(t, entry, router, geneve)
 	backendOverlay := attachServiceOverlay(t, backend, backendRouter, geneve)
 	registerServicePod(t, backend, backendOverlay)
-	if frontend.name == "Preserve" {
+	if frontend.permission&(1<<12) != 0 {
+		pair := [2]uint32{wireIP(net.IP(router.AsSlice())), 0}
+		other := wireIP(net.ParseIP("192.0.2.101"))
+		switch frontend.name {
+		case "Primary":
+			pair[1] = other
+		case "Secondary":
+			pair[1], pair[0] = pair[0], other
+		}
 		for _, coll := range []*ebpf.Collection{ingressOverlay, backendOverlay} {
-			if err := coll.Maps["cilium_vtep_svc_ids"].Update(uint32(0), [2]uint32{wireIP(net.IP(router.AsSlice())), 0}, ebpf.UpdateNoExist); err != nil {
+			if err := coll.Maps["cilium_vtep_svc_ids"].Update(uint32(0), pair, ebpf.UpdateNoExist); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -303,6 +317,9 @@ func checkServicePeers(t *testing.T, frontend serviceFrontend, entry, backend *h
 		from := server.RemoteAddr().(*net.TCPAddr)
 		if !from.IP.Equal(net.IP(router.AsSlice())) || from.Port < 10000 || from.Port > 19999 {
 			t.Fatalf("unexpected translated TCP peer, got %s", from)
+		}
+		if frontend.name == "Primary" && from.Port >= 15000 || frontend.name == "Secondary" && from.Port < 15000 {
+			t.Fatalf("preserved Service used the other ingress partition: %d", from.Port)
 		}
 		if owner := backend.owner(t, server); owner.Origin != 3 || owner.Peer != wireIP(entry.under[i].ip) {
 			t.Fatalf("wrong backend socket owner: %+v", owner)

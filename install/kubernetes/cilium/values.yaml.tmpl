@@ -2891,6 +2891,9 @@ vtep:
     preserveClientIP: false
     # -- Cilium router IPv4 of the sole ingress node. Required for remote TCP client preservation.
     preserveRouter: ""
+    # -- Second ingress for preserved TCP. Splits port allocation between the two nodes.
+    # All nodes require the same ordered pair and stable per-flow routing.
+    preserveRouterSecondary: ""
     # -- Absolute directory mounted per node with tls.crt, tls.key, ca.crt and nodes.
     # Empty disables mutual TLS observation of remote TCP closes.
     closeRelayDir: ""

@@ -143,11 +143,15 @@ func (c *Controller) udpLimit() uint32 {
 	return 0
 }
 
+func (p Peer) routerSlot() [2]uint32 {
+	return [2]uint32{binary.NativeEndian.Uint32(p.PreserveRouter[:]), binary.NativeEndian.Uint32(p.SecondaryRouter[:])}
+}
+
 // Validate every pin before recording intent or updating any gateway.
 func (c *Controller) restoreAdmission() error {
 	ids := make(map[uint32][2]uint32)
 	if router := c.peers[0].PreserveRouter; router != [4]byte{} {
-		ids[0] = [2]uint32{binary.NativeEndian.Uint32(router[:]), 0}
+		ids[0] = c.peers[0].routerSlot()
 	}
 	for _, peer := range c.peers {
 		if peer.ServiceIdentity != 0 {
@@ -320,6 +324,10 @@ func (c *Controller) ConfigurePeers(peers []Peer) error {
 		if p.PreserveRouter != peers[0].PreserveRouter || (p.PreserveRouter != [4]byte{} &&
 			(p.PreserveRouter == p.Address || p.ServiceFlags&PeerPreserve == 0)) {
 			return fmt.Errorf("inconsistent VTEP preservation router")
+		}
+		if p.SecondaryRouter != peers[0].SecondaryRouter || (p.SecondaryRouter != [4]byte{} &&
+			(p.PreserveRouter == [4]byte{} || p.SecondaryRouter == p.PreserveRouter || p.SecondaryRouter == p.Address)) {
+			return fmt.Errorf("invalid secondary VTEP preservation router")
 		}
 		if p.LocalPolicyID != 0 {
 			return fmt.Errorf("policy IDs must be allocated, not configured")
@@ -537,7 +545,7 @@ func (c *Controller) InitializeRuntime(spec *ebpf.CollectionSpec) (err error) {
 			}
 		}
 		if router := c.peers[0].PreserveRouter; router != [4]byte{} {
-			if err := c.bundle.maps[ServiceIdentityMap].Update(uint32(0), [2]uint32{binary.NativeEndian.Uint32(router[:]), 0}, ebpf.UpdateNoExist); err != nil {
+			if err := c.bundle.maps[ServiceIdentityMap].Update(uint32(0), c.peers[0].routerSlot(), ebpf.UpdateNoExist); err != nil {
 				return err
 			}
 		}

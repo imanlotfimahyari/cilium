@@ -57,13 +57,20 @@ type vtepManagerParams struct {
 }
 
 func newVTEPManager(params vtepManagerParams) error {
-	var ingress [4]byte
+	var ingress, secondary [4]byte
 	if raw := params.Config.VTEPPreserveRouter; raw != "" {
 		ip, err := netip.ParseAddr(raw)
 		if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || !params.Config.VTEPServicePreserveClientIP {
 			return fmt.Errorf("vtep-preserve-router requires an ingress router IPv4 and client IP preservation")
 		}
 		ingress = ip.As4()
+	}
+	if raw := params.Config.VTEPPreserveRouterSecondary; raw != "" {
+		ip, err := netip.ParseAddr(raw)
+		if err != nil || !ip.Is4() || !ip.IsGlobalUnicast() || ingress == [4]byte{} || ip.As4() == ingress {
+			return fmt.Errorf("vtep-preserve-router-secondary requires a distinct primary ingress router IPv4")
+		}
+		secondary = ip.As4()
 	}
 	assignments := params.Config.VTEPServicePeerIdentities
 	local := len(params.Config.VTEPServiceLocalTenants) > 0
@@ -100,6 +107,7 @@ func newVTEPManager(params vtepManagerParams) error {
 		peers := make([]returnaffinity.Peer, len(validatedConfig.vtepEndpoints))
 		for i, p := range validatedConfig.vtepEndpoints {
 			peers[i].PreserveRouter = ingress
+			peers[i].SecondaryRouter = secondary
 			peers[i].DirectUDPEnd = params.Config.VTEPDirectUDPEnd
 			peers[i].RemoteDirectUDP = params.Config.VTEPRemoteDirectUDP
 			peers[i].DirectUDPPort = params.Config.VTEPDirectUDPPort
@@ -267,6 +275,7 @@ type config struct {
 	VTEPServiceUDPExpiry        bool
 	VTEPTCPFastOpen             bool
 	VTEPPreserveRouter          string
+	VTEPPreserveRouterSecondary string
 	VTEPServicePreserveClientIP bool
 	VTEPServiceUDP              bool
 	VTEPServiceMapMax           uint32
@@ -288,7 +297,8 @@ func (r config) Flags(flags *pflag.FlagSet) {
 	flags.Bool("vtep-service-remote-udp", false, "Relay UDP Services to remote backends with explicit tenant identities")
 	flags.Bool("vtep-service-udp-expiry", false, "Expire UDP reservations after five idle minutes and two minutes of quarantine")
 	flags.Bool("vtep-tcp-fast-open", false, "Allow cookie-bearing TCP Fast Open SYN data for IPv4 VTEP pods and Services")
-	flags.String("vtep-preserve-router", "", "Single ingress Cilium router IPv4 for remote TCP client preservation")
+	flags.String("vtep-preserve-router", "", "Primary Cilium router IPv4 for remote TCP client preservation")
+	flags.String("vtep-preserve-router-secondary", "", "Second Cilium router IPv4 for partitioned TCP client preservation")
 	flags.Bool("vtep-service-preserve-client-ip", false, "Preserve client IP for IPv4 TCP Services; reserve translated port range")
 	flags.Bool("vtep-service-udp", false, "Allow local UDP Service backends")
 	flags.Bool("vtep-service-node-port", false, "Allow routable IPv4 NodePort frontends")

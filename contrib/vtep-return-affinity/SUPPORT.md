@@ -125,7 +125,8 @@ Only apply them with the patched agent and existing prerequisites above.
 | `drainingPeers` | [] | List of exact configured peers. Roll the agent to stop new Service reservations and direct inbound SYN admissions. Existing bindings still forward. Remove from this list and restart to release the configuration hold. Manual holds are independent. |
 | `tcpFastOpen` | false | Experimental cookie-bearing Fast Open on direct IPv4 pod and Service TCP. Requires a TFO-enabled listener and kernel. |
 | `preserveClientIP` | false | TCP only. Translate the client port but retain its IPv4 address. Local backends only unless preserveRouter is configured. |
-| `preserveRouter` | empty | One ingress node’s Cilium router IPv4 (not its tunnel or node IP). Requires preserveClientIP. |
+| `preserveRouter` | empty | Primary ingress Cilium router IPv4 (not its tunnel or node IP). Requires preserveClientIP. |
+| `preserveRouterSecondary` | empty | Optional distinct second Cilium router IPv4. Requires preserveRouter and stable flow routing. |
 | `localTenants` | [] | Allocate local policy IDs for exact peer assignments. Mutually exclusive with reserved assignments. |
 | `remoteUDP` | false | Requires `udp=true` and explicit tenant mappings on all nodes. No fallback to a local backend. |
 | `directUDPPort` | 0 | First dedicated pod server port (1–65535). Requires `udp=true` and explicit tenant mappings. |
@@ -392,15 +393,19 @@ configured VTEP prefixes. Direct peer TCP sources must avoid ports 10000–19999
 The client port still changes. Test policy and application attribution before use.
 The switch affects all participating gateways; drain before changing it.
 
-For remote backends, set `preserveRouter` identically on every node. Route
-all external Service TCP requests to that single ingress node. Only it can
-allocate client-port translations. The backend checks the ingress router's
-IP cache tunnel endpoint, peer, relay slot and client prefix before policy.
-Replies with Service socket ownership go to that router; only the verified
-backend node and a matching translation can restore the frontend. The router
-must be outside the client ranges. Do not mix versions, change the router
-during active traffic or use multiple ingress nodes. This is not failover.
-VXLAN and Geneve packet fixtures are present; privileged execution is pending.
+For remote backends, set `preserveRouter` identically on every node. With
+one ingress it owns the whole translated port range. To use two ingress
+nodes, configure the same ordered pair `preserveRouter` and
+`preserveRouterSecondary` everywhere: primary owns 10000–14999 and secondary
+owns 15000–19999. Both can accept new flows. Pin each flow to one ingress
+upstream, including SYN retransmissions. The client address remains intact;
+the backend uses the translated port to select the expected router and
+verifies the relay node, tenant and client prefix. The ingress still checks
+its own binding and the actual backend node. Neither ingress can take over
+the other's existing flows. Do not mix versions, change the order, reuse a
+router in the client ranges or change the pair without draining and disabling.
+The ingress and backend must have consistent IP cache entries. Privileged
+packet tests and simultaneous multi-ingress testing remain pending.
 
 For TCP, an unanswered SYN or SYN-ACK expires after 120 seconds of quiet.
 For an ordinary handshake or Fast Open fallback, the client must send
@@ -464,8 +469,9 @@ The chart and agent remain IPv4-only for return affinity.
 
 For remote IPv4 TCP client preservation use `--require-remote-preservation`
 with `--live-tests`, `--service-core-object`, `--service-overlay-object` and
-`--runtime-object`. This requires four executed cases: VXLAN and Geneve,
-each with ordinary and forced-cookie handshakes. A focused test filter that
+`--runtime-object` plus `--cookie-runtime-object`. This requires twelve cases:
+VXLAN and Geneve with ordinary and forced-cookie handshakes, each at a
+single ingress and separately at the primary and secondary partitions. A focused test filter that
 omits any case fails validation. These are isolated network namespaces,
 not Kubernetes nodes.
 
@@ -507,7 +513,7 @@ saved SYN metadata, policy, and restart on Netkit are unverified. Do not treat t
 
 | Area | Limit |
 | --- | --- |
-| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, multi-ingress client IP preservation, general NAT, unrestricted direct UDP, SCTP and DSR |
+| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, more than two preservation routers, general NAT, unrestricted direct UDP, SCTP and DSR |
 | Network integrations | endpoint routes, IPv6, IPsec/WireGuard, proxies/ztunnel, ClusterMesh Service relays and peer failover |
 | TCP paths | Native/ordinary-cluster SYN-cookie handshakes, native SYN payloads, cookieless TFO and general socketless data/reset replies |
 | Packet forms/buffering | IP options/fragments and arbitrary neighbor buffering/cloning/offload combinations outside the reviewed proof path |

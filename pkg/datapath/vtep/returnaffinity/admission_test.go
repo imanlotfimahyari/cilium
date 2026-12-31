@@ -285,6 +285,35 @@ func TestPreserveRouter(t *testing.T) {
 	}
 }
 
+func TestTwoIngressRouters(t *testing.T) {
+	a := Peer{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}, ServiceFlags: PeerPreserve,
+		PreserveRouter: [4]byte{192, 0, 2, 100}, SecondaryRouter: [4]byte{192, 0, 2, 101}}
+	b := a
+	b.Address[3]++
+	var c Controller
+	if err := c.ConfigurePeers([]Peer{a, b}); err != nil {
+		t.Fatal(err)
+	}
+	if a.routerSlot()[0] == a.routerSlot()[1] {
+		t.Fatal("router slots collide")
+	}
+	for _, bad := range [][4]byte{a.Address, a.PreserveRouter} {
+		broken := a
+		broken.SecondaryRouter = bad
+		if c.ConfigurePeers([]Peer{broken}) == nil {
+			t.Fatal("invalid router accepted")
+		}
+	}
+	b.SecondaryRouter = [4]byte{}
+	if c.ConfigurePeers([]Peer{a, b}) == nil {
+		t.Fatal("inconsistent router pair accepted")
+	}
+	a.PreserveRouter = [4]byte{}
+	if c.ConfigurePeers([]Peer{a}) == nil {
+		t.Fatal("secondary without primary")
+	}
+}
+
 func TestStagedGatewayAddition(t *testing.T) {
 	old := Peer{Address: [4]byte{192, 0, 2, 2}, MAC: [6]byte{2, 2}, ServiceLabel: "vtep-tenant-a", ServiceIdentity: 128, LocalPolicyID: 0x1000011}
 	next := old

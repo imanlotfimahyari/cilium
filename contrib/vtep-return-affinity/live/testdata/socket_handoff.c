@@ -185,7 +185,7 @@ static __always_inline int handoff_ingress(struct __sk_buff *ctx, bool tunneled)
 		};
 		int alias = fixture6_reserve(&flow, ip.nexthdr == IPPROTO_UDP || (tcp.syn && !tcp.ack));
 
-		if (alias < 0 || !fixture6_nat(ctx, &flow, bpf_htons(alias), false))
+		if (alias < 0 || !fixture6_nat(ctx, &flow, bpf_htons((__u16)alias), false))
 			return TC_ACT_SHOT;
 	} else if (fixture6_reserved(port)) {
 		return TC_ACT_SHOT;
