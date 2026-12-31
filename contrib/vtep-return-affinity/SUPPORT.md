@@ -415,6 +415,17 @@ each with ordinary and forced-cookie handshakes. A focused test filter that
 omits any case fails validation. These are isolated network namespaces,
 not Kubernetes nodes.
 
+## WireGuard underlay (isolated test only)
+
+Add `--wireguard-underlay` to a veth VM run with `--live-tests` and
+`--core-object` on a kernel with built-in WireGuard. Both VXLAN and Geneve
+must pass. The physical links and UDP sockets stay in separate namespaces;
+only WireGuard devices move to the VTEPs. The test checks socket ownership,
+bidirectional traffic and tunnel counters, then revokes one peer and checks
+that only that peer loses connectivity. Keys are generated for each run.
+This tests an externally encrypted IPv4 underlay, not Cilium node encryption.
+The agent's encryption restriction still applies.
+
 ## Netkit L2 and L3 validation paths
 
 For L3 use `bpf.datapathMode=netkit` and `--netkit-l3` instead of the L2

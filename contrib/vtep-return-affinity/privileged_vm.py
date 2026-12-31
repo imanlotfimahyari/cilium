@@ -93,6 +93,7 @@ def main():
     p.add_argument("--cookie-object", type=Path)
     p.add_argument("--require-remote-preservation", action="store_true",
                    help="Require remote TCP client preservation on both overlays, with and without SYN cookies")
+    p.add_argument("--wireguard-underlay", action="store_true", help="Require encrypted external VTEP tests over kernel WireGuard")
     p.add_argument("--handoff6-object", type=Path)
     p.add_argument("--handoff-object", type=Path)
     p.add_argument("--core-object", type=Path)
@@ -142,6 +143,10 @@ def main():
         p.error("--cookie-peer-object requires --live-tests")
     if (args.cookie_runtime_object or args.cookie_core_object) and not args.live_tests:
         p.error("cookie forwarding objects require --live-tests")
+    if args.wireguard_underlay:
+        if not args.live_tests or not args.core_object or args.netkit_l3 or args.netkit_l2:
+            p.error("--wireguard-underlay requires --live-tests, --core-object and veth")
+        args.require_test.extend(["TestPrivilegedWireGuardVTEP/geneve=false", "TestPrivilegedWireGuardVTEP/geneve=true"])
     if args.handoff6_object:
         if not args.live_tests or args.netkit_l3 or args.netkit_l2:
             p.error("--handoff6-object requires --live-tests and veth")
@@ -196,6 +201,8 @@ def main():
         requested += ["inet_diag", "tcp_diag", "udp_diag", "netlink_diag", "unix_diag", "nfnetlink", "xfrm_user", "nf_conntrack_netlink"]
         requested += ["ip_tables", "iptable_filter", "iptable_mangle", "iptable_raw", "iptable_nat", "iptable_security", "ip6_tables", "ip6table_filter", "ip6table_mangle", "ip6table_raw", "ip6table_nat", "ip6table_security",
                       "xt_conntrack", "xt_tcpudp", "xt_mark", "xt_connmark", "xt_comment", "xt_socket", "xt_addrtype", "xt_CT", "xt_MASQUERADE", "xt_REDIRECT", "xt_TPROXY", "xt_physdev", "xt_set", "ip_set", "ip_set_hash_ip"]
+    if args.wireguard_underlay:
+        requested.append("wireguard")
     modules = {}
     visiting = set()
     def add_module(name):
@@ -306,7 +313,7 @@ if [ -x /livetest ]; then
   if [ -f /timewait_packet.o ]; then
     export VTEP_RETURN_TIMEWAIT_PACKET_OBJECT=/timewait_packet.o
   fi
-  PRIVILEGED_TESTS=1 VTEP_RETURN_ISOLATED_VM=1 VTEP_RETURN_TEST_NETKIT_L3=__NETKIT_L3__ VTEP_RETURN_TEST_NETKIT_L2=__NETKIT_L2__ /livetest -test.v -test.run __LIVE_TEST_RUN__
+  VTEP_RUN_WIREGUARD=__WG__ PRIVILEGED_TESTS=1 VTEP_RETURN_ISOLATED_VM=1 VTEP_RETURN_TEST_NETKIT_L3=__NETKIT_L3__ VTEP_RETURN_TEST_NETKIT_L2=__NETKIT_L2__ /livetest -test.v -test.run __LIVE_TEST_RUN__
   four=$?
   echo VTEP_SUITE_EXIT=live:$four
 fi
@@ -317,6 +324,7 @@ echo VTEP_VM_EXIT=$result
 poweroff -f
 """
     init = init.replace("__VM_MODULES__", " ".join(modules)).replace("__LIVE_TEST_RUN__", shlex.quote(args.live_test_run))
+    init = init.replace("__WG__", "1" if args.wireguard_underlay else "0")
     init = init.replace("__NETKIT_L3__", "1" if args.netkit_l3 else "0")
     init = init.replace("__NETKIT_L2__", "1" if args.netkit_l2 else "0")
     init = init.replace("__AGENT_TEST_RUN__", shlex.quote(args.agent_test_run))

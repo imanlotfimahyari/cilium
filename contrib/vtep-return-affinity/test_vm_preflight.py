@@ -46,6 +46,7 @@ class TransitionPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for extra, message in [
+                (["--wireguard-underlay"], "requires --live-tests, --core-object and veth"),
                 (["--handoff6-object", "test.o"], "requires --live-tests and veth"),
                 (["--handoff6-object", "test.o", "--live-tests", "live", "--netkit-l3"], "requires --live-tests and veth"),
                 (["--require-remote-preservation", "--live-tests", "live"], "both Service objects"),

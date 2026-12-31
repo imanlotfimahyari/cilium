@@ -98,6 +98,12 @@ func newHandoffNetworkWithTunnel(t *testing.T, geneve, netkit bool) *handoffFixt
 	t.Helper()
 	f := &handoffFixture{rootTest: t, cleanup: t.Cleanup, attachments: make(map[string]link.Link), router: testns.NewNetNS(t), podNS: testns.NewNetNS(t),
 		nativeNS: testns.NewNetNS(t), peerNS: [2]*netns.NetNS{testns.NewNetNS(t), testns.NewNetNS(t)}}
+	var wires [2][2]*netns.NetNS
+	if os.Getenv("VTEP_FIXTURE_WG_LINK") == "1" {
+		for i := range wires {
+			wires[i] = [2]*netns.NetNS{testns.NewNetNS(t), testns.NewNetNS(t)}
+		}
+	}
 	err := f.router.Do(func() error {
 		lo, err := netlink.LinkByName("lo")
 		if err != nil {
@@ -127,7 +133,11 @@ func newHandoffNetworkWithTunnel(t *testing.T, geneve, netkit bool) *handoffFixt
 			return err
 		}
 		for i, addresses := range [][2]string{{"192.0.2.1/30", "192.0.2.2/30"}, {"192.0.2.5/30", "192.0.2.6/30"}} {
-			f.under[i], err = makeLink(fmt.Sprintf("h-peer%d", i), addresses[0], addresses[1], f.peerNS[i])
+			if os.Getenv("VTEP_FIXTURE_WG_LINK") == "1" {
+				f.under[i], err = makeEncryptedLink(wires[i], f.router, f.peerNS[i], i, addresses)
+			} else {
+				f.under[i], err = makeLink(fmt.Sprintf("h-peer%d", i), addresses[0], addresses[1], f.peerNS[i])
+			}
 			if err != nil {
 				return err
 			}
