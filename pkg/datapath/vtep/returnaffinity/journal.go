@@ -40,6 +40,8 @@ type Peer struct {
 	ServiceIdentity uint16 `json:",omitempty"`
 	ServiceFlags    uint16 `json:",omitempty"`
 	PreserveRouter  [4]byte
+	DirectUDPEnd    uint16 `json:",omitempty"`
+	RemoteDirectUDP bool   `json:",omitempty"`
 	DirectUDPPort   uint16 `json:",omitempty"`
 	RemoteUDP       bool   `json:",omitempty"`
 	LocalPolicyID   uint32 `json:",omitempty"`

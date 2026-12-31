@@ -110,6 +110,15 @@ class HelmAffinityTests(unittest.TestCase):
         config = yaml.safe_load(self.render(values).stdout)["data"]
         self.assertEqual(config["vtep-direct-udp-port"], "8080")
         self.assertEqual(config["vtep-service-remote-udp"], "false")
+        opts.update(remoteDirectUDP=True)
+        self.assertIn("remoteDirectUDP requires", self.render(values, check=False).stderr)
+        opts.update(remoteUDP=True, directUDPEnd=8335)
+        config = yaml.safe_load(self.render(values).stdout)["data"]
+        self.assertEqual(config["vtep-remote-direct-udp"], "true")
+        self.assertEqual(config["vtep-direct-udp-end"], "8335")
+        for end in (8079, 8336):
+            opts.update(directUDPEnd=end)
+            self.assertIn("directUDPEnd requires", self.render(values, check=False).stderr)
         opts.update(directUDPPort=65536)
         self.assertNotEqual(self.render(values, check=False).returncode, 0)
 

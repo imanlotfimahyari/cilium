@@ -7925,6 +7925,8 @@
             "udp": {"type": "boolean"},
             "localTenants": {"type":"array","maxItems":64,"uniqueItems":true,"items":{"type":"string","pattern":"^[0-9.]+=[0-9]+=vtep-tenant-[a-z0-9-]+$"}},
             "preserveRouter": {"type":"string","pattern":"^$|^[0-9]+([.][0-9]+){3}$"},
+            "remoteDirectUDP": {"type":"boolean"},
+            "directUDPEnd": {"type":"integer","minimum":0,"maximum":65535},
             "directUDPPort": {"type":"integer","minimum":0,"maximum":65535},
             "remoteUDP": {"type": "boolean"},
             "udpExpiry": {"type": "boolean"},

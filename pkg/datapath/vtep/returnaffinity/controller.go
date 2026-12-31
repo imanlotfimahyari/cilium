@@ -277,7 +277,13 @@ func (c *Controller) ConfigurePeers(peers []Peer) error {
 		if (p.RemoteUDP || p.DirectUDPPort != 0) && (p.ServiceFlags&PeerUDP == 0 || p.ServiceIdentity < 128) {
 			return fmt.Errorf("remote or direct UDP requires UDP and a tenant identity")
 		}
-		if p.RemoteUDP != peers[0].RemoteUDP || p.DirectUDPPort != peers[0].DirectUDPPort {
+		if p.DirectUDPEnd != 0 && (p.DirectUDPPort == 0 || p.DirectUDPEnd < p.DirectUDPPort || p.DirectUDPEnd-p.DirectUDPPort > 255) {
+			return fmt.Errorf("direct UDP requires an ordered range of at most 256 ports")
+		}
+		if p.RemoteDirectUDP && (p.DirectUDPPort == 0 || !p.RemoteUDP) {
+			return fmt.Errorf("remote direct UDP requires direct UDP and remote UDP")
+		}
+		if p.RemoteDirectUDP != peers[0].RemoteDirectUDP || p.DirectUDPEnd != peers[0].DirectUDPEnd || p.RemoteUDP != peers[0].RemoteUDP || p.DirectUDPPort != peers[0].DirectUDPPort {
 			return fmt.Errorf("inconsistent UDP permissions")
 		}
 		if p.ServiceIdentity > 255 || p.ServiceFlags & ^(PeerNodePort|PeerClusterIP|PeerUDP|PeerPreserve|PeerTFO|PeerUDPExpiry) != 0 || (p.ServiceFlags&PeerUDPExpiry != 0 && p.ServiceFlags&PeerUDP == 0) || p.Address == [4]byte{} || p.MAC == [6]byte{} || p.MAC[0]&1 != 0 ||
@@ -842,6 +848,14 @@ func (p Peer) servicePermissions() [2]uint32 {
 	flags := uint32(1) | uint32(p.DirectUDPPort)<<16
 	if p.RemoteUDP {
 		flags |= 2
+	}
+	// Bits 2..9 encode inclusive range width minus one. Bit 10 permits
+	// non-Service remote destinations independently of remote Service UDP.
+	if p.DirectUDPEnd != 0 {
+		flags |= uint32(p.DirectUDPEnd-p.DirectUDPPort) << 2
+	}
+	if p.RemoteDirectUDP {
+		flags |= 1 << 10
 	}
 	return [2]uint32{policy, flags}
 }

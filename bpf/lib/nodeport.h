@@ -2693,7 +2693,17 @@ static __always_inline int nodeport_lb4(struct __ctx_buff *ctx,
 		tenant = map_lookup_elem(&cilium_vtep_svc_ids, &slot);
 		if (!tenant || !(tenant->permissions & 1))
 			return DROP_INVALID_IDENTITY;
-		if (tuple.sport && (tenant->permissions >> 16) == bpf_ntohs(tuple.sport)) {
+		/* Permission bits 2..9 store the offset of the last port.
+		 * Zero base disables direct delivery even with malformed flags.
+		 */
+		__u32 first = tenant->permissions >> 16;
+		__u32 span = (tenant->permissions >> 2) & 0xff;
+
+		if (first && (__u32)bpf_ntohs(tuple.sport) - first <= span) {
+			bool local_pod = __lookup_ip4_endpoint(tuple.daddr) != NULL;
+
+			if (!local_pod && (tenant->permissions & 0x402) != 0x402)
+				return DROP_NO_TUNNEL_ENDPOINT;
 			struct vtep_key prefix = { .vtep_ip = tuple.saddr & CONFIG(vtep_mask) };
 			struct vtep_service_request4 request = {
 				.peer = peer, .client = tuple.saddr, .client_port = tuple.dport,
@@ -2706,7 +2716,7 @@ static __always_inline int nodeport_lb4(struct __ctx_buff *ctx,
 			if (ip4->ihl != 5 || ipfrag_is_fragment(fraginfo) || !tuple.dport ||
 			    !map_lookup_elem(&cilium_vtep_map, &prefix))
 				return DROP_INVALID;
-			return nodeport_vtep_service4(ctx, &request, l4_off, len, true);
+			return nodeport_vtep_service4(ctx, &request, l4_off, len, local_pod);
 		}
 	}
 #endif

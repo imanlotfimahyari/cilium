@@ -238,6 +238,31 @@ func TestDirectUDPRequiresTenantAndPort(t *testing.T) {
 	}
 }
 
+func TestDirectUDPRange(t *testing.T) {
+	p := Peer{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}, ServiceIdentity: 128, ServiceFlags: PeerUDP, DirectUDPPort: 65000, DirectUDPEnd: 65255, RemoteDirectUDP: true}
+	validate := func() error { var c Controller; return c.ConfigurePeers([]Peer{p}) }
+	if validate() == nil {
+		t.Fatal("remote direct UDP without remote permission")
+	}
+	p.RemoteUDP = true
+	if err := validate(); err != nil {
+		t.Fatal(err)
+	}
+	if flags := p.servicePermissions()[1]; flags != uint32(65000)<<16|0x7ff {
+		t.Fatalf("range encoding: %x", flags)
+	}
+	for _, end := range []uint16{64999, 65256} {
+		p.DirectUDPEnd = end
+		if validate() == nil {
+			t.Fatalf("accepted end %d", end)
+		}
+	}
+	p.DirectUDPPort = 0
+	if validate() == nil {
+		t.Fatal("missing range start")
+	}
+}
+
 func TestPreserveRouter(t *testing.T) {
 	var c Controller
 	a := Peer{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}, PreserveRouter: [4]byte{192, 0, 2, 100}}

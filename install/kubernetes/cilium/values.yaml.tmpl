@@ -2881,6 +2881,10 @@ vtep:
     remoteUDP: false
     # -- Dedicated UDP server port on local pods; requires udp and exact tenant mappings. Zero disables.
     directUDPPort: 0
+    # -- Inclusive last port, at most 255 above directUDPPort. Zero selects one port.
+    directUDPEnd: 0
+    # -- Relay direct UDP to remote pods. Requires remoteUDP and directUDPPort.
+    remoteDirectUDP: false
     # -- Assume bounded UDP response lifetime: 5 min idle + 2 min quarantine before reuse.
     udpExpiry: false
     # -- Keep the original client address for TCP. Local backends only unless preserveRouter is set.

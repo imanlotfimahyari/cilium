@@ -39,6 +39,9 @@ type serviceFrontend struct {
 }
 
 func serviceCases(t *testing.T, geneve, remote bool) {
+	if remote {
+		t.Run("UDP-direct-remote", func(t *testing.T) { remoteService(t, geneve, false, serviceFrontend{"DirectUDP", 0, 1<<11 | 1<<15}) })
+	}
 	if !remote {
 		for _, cookies := range []bool{false, true} {
 			t.Run("preserved-client", func(t *testing.T) {
@@ -163,7 +166,11 @@ func remoteService(t *testing.T, geneve, cookies bool, frontend serviceFrontend)
 	if frontend.permission&(1<<11) != 0 {
 		proto = u8proto.UDP
 	}
-	putService(t, proto, frontend.flags, ingressOverlay, vip, 8443, backendIP.As4())
+	if frontend.name == "DirectUDP" {
+		vip = backendIP
+	} else {
+		putService(t, proto, frontend.flags, ingressOverlay, vip, 8443, backendIP.As4())
+	}
 	exerciseService(t, cookies, frontend, entry, backend, ingressOverlay, backendOverlay, router, vip)
 }
 
@@ -229,10 +236,13 @@ func checkServicePeers(t *testing.T, frontend serviceFrontend, entry, backend *h
 	permissions := uint32(1)
 	if frontend.name == "DirectUDP" {
 		port = 8080
-		permissions |= uint32(port) << 16
+		permissions |= uint32(port-2)<<16 | 2<<2 // upper boundary
+		if entry != backend {
+			permissions |= 1 << 10
+		}
 	}
 	if entry != backend && frontend.permission&(1<<11) != 0 {
-		permissions = 3
+		permissions |= 2
 	}
 	for i, key := range servicePolicy {
 		for _, collection := range []*ebpf.Collection{entryOverlay, backendOverlay} {
@@ -659,7 +669,11 @@ func checkServiceUDP(t *testing.T, f, backend *handoffFixture, overlay, backendO
 		// Revoking either side must block delivery even for a cached tuple.
 		for _, side := range []*ebpf.Collection{backendOverlay, overlay} {
 			ids := side.Maps["cilium_vtep_svc_ids"]
-			if err := ids.Update(uint32(128), [2]uint32{128, 1}, ebpf.UpdateExist); err != nil {
+			var old [2]uint32
+			if err := ids.Lookup(uint32(128), &old); err != nil {
+				t.Fatal(err)
+			}
+			if err := ids.Update(uint32(128), [2]uint32{128, old[1] &^ 2}, ebpf.UpdateExist); err != nil {
 				t.Fatal(err)
 			}
 			if _, err := a.Write([]byte{9}); err != nil {
@@ -672,7 +686,7 @@ func checkServiceUDP(t *testing.T, f, backend *handoffFixture, overlay, backendO
 			if _, _, err := server.ReadFromUDP(buf[:]); !errors.Is(err, os.ErrDeadlineExceeded) {
 				t.Fatalf("remote UDP delivered without permission: %v", err)
 			}
-			if err := ids.Update(uint32(128), [2]uint32{128, 3}, ebpf.UpdateExist); err != nil {
+			if err := ids.Update(uint32(128), old, ebpf.UpdateExist); err != nil {
 				t.Fatal(err)
 			}
 			if exchange(a, 10) != first {

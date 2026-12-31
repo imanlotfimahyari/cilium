@@ -25,7 +25,7 @@ This is an experimental, default-off personal-fork feature.
 | Geneve to a TCP LoadBalancer VIP with a remote backend | The ingress node relays the translated traffic with verified external-peer metadata. The backend replies through the same ingress node | Two-node Linux Geneve fixture with real tunnel packets and Cilium endpoint policy |
 | VXLAN to an IPv4/TCP LoadBalancer VIP | Local reverse NAT or remote relay via the ingress node; SNAT and Cluster traffic policy required | Implemented, privileged local and remote tests pending |
 | Routable NodePort and ClusterIP | Separate opt-ins; IPv4 TCP, Cluster traffic policy and normal routability checks only | Synthetic frontend fixtures added; real reconciler, policy and network tests pending |
-| Direct IPv4 UDP to local pods | One opt-in server port, exact tenant assignments and router SNAT | Two-peer VXLAN/Geneve fixture added; live validation pending |
+| Direct IPv4 UDP to local or remote pods | Opt-in server range (1–256 ports), exact tenant assignments and router SNAT | Two-peer VXLAN/Geneve fixture added; live validation pending |
 | Local and remote IPv4 UDP LoadBalancer, NodePort and routable ClusterIP | Opt-in with protocol-specific forward keys, exclusive router ports, policy and local reply CT validation; remote replies require trusted backend node and IP cache identity | Two-peer VXLAN and Geneve tests added, kernel runs pending |
 | Service SYN cookies | Exact peer and Service origin checked at issuance, ACK, child and reply on both overlays | Forced-cookie tests added, kernel and restart runs pending |
 | Service tenant ingress policy | Optional node-local or user-reserved Cilium policy identity per exact peer, applied after local binding or remote relay verification | Isolated packet fixtures cover overlapping client tuples and per-tenant policy denial. Kubernetes policy selector deployment is pending |
@@ -128,7 +128,9 @@ Only apply them with the patched agent and existing prerequisites above.
 | `preserveRouter` | empty | One ingress node’s Cilium router IPv4 (not its tunnel or node IP). Requires preserveClientIP. |
 | `localTenants` | [] | Allocate local policy IDs for exact peer assignments. Mutually exclusive with reserved assignments. |
 | `remoteUDP` | false | Requires `udp=true` and explicit tenant mappings on all nodes. No fallback to a local backend. |
-| `directUDPPort` | 0 | Dedicated local pod server port (1–65535). Requires `udp=true` and explicit tenant mappings. |
+| `directUDPPort` | 0 | First dedicated pod server port (1–65535). Requires `udp=true` and explicit tenant mappings. |
+| `directUDPEnd` | 0 | Inclusive last port, at most 255 above the first. Zero keeps single-port operation. |
+| `remoteDirectUDP` | false | Allow direct UDP to remote pods on the configured ports. Requires `remoteUDP=true` and `directUDPPort`. |
 | `udpExpiry` | false | Optional bounded UDP idle reclamation; see delayed reply restrictions below. |
 | `udp` | false | IPv4 UDP Services with local backends by default. NodePort and ClusterIP also require their frontend switches. Reserve UDP ports 10000–19999 on the router as well. |
 | `nodePort` | false | Allow routable NodePort entries in the Cilium LB map. Does not advertise node addresses. |
@@ -165,11 +167,16 @@ Stop senders and drain delayed datagrams before resetting state.
 
 ### Direct UDP
 
-Enable only for a dedicated UDP server port across **all local pods** on
-participating nodes. Traffic must reach the node hosting the pod. Normal
-Service lookup takes precedence. For a trusted external peer and the selected
-port, require a configured client prefix and a local non-host endpoint.
-Use tenant ingress policy to restrict workloads. Do not share that port
+Reserve the selected UDP ports across all participating pods. Service lookup
+takes precedence. By default, traffic must reach the node hosting the pod.
+To relay direct requests, enable both `remoteUDP` and `remoteDirectUDP` on
+all participating nodes. The ingress node checks the configured client prefix
+and the destination's IP cache entry before using the existing UDP Service
+relay. Both nodes require remote UDP permission. The direct port range and
+remote-direct permission are enforced at ingress; the backend receives a
+translated packet and cannot distinguish it from a UDP Service request.
+For example, set `directUDPPort: 8080` and `directUDPEnd: 8082` for three ports.
+Use tenant ingress policy to restrict workloads. Do not share those ports
 with pod-initiated outbound UDP or rely on transparent client addressing.
 The backend sees the router IP and a translated port. The reply returns
 through the exact reservation, subject to the same capacity and idle lifetime

@@ -33,13 +33,20 @@
   {{- if and .Values.vtep.experimentalReturnAffinity.remoteUDP (or (not .Values.vtep.experimentalReturnAffinity.udp) (and (empty $reserved) (empty $local))) }}
     {{- fail "remoteUDP requires udp=true and explicit tenant assignments" }}
   {{- end }}
+  {{- $aff := .Values.vtep.experimentalReturnAffinity }}
+  {{- if and $aff.directUDPEnd (or (not $aff.directUDPPort) (lt (int $aff.directUDPEnd) (int $aff.directUDPPort)) (gt (int $aff.directUDPEnd) (add 255 $aff.directUDPPort | int))) }}
+    {{- fail "directUDPEnd requires a range of 1 to 256 ports starting at directUDPPort" }}
+  {{- end }}
+  {{- if and $aff.remoteDirectUDP (or (not $aff.remoteUDP) (not $aff.directUDPPort)) }}
+    {{- fail "remoteDirectUDP requires remoteUDP and directUDPPort" }}
+  {{- end }}
   {{- if and .Values.vtep.experimentalReturnAffinity.directUDPPort (or (not .Values.vtep.experimentalReturnAffinity.udp) (and (empty $reserved) (empty $local))) }}
     {{- fail "directUDPPort requires udp=true and explicit tenant assignments" }}
   {{- end }}
   {{- if and .Values.vtep.experimentalReturnAffinity.preserveRouter (not .Values.vtep.experimentalReturnAffinity.preserveClientIP) }}
     {{- fail "preserveRouter requires preserveClientIP=true" }}
   {{- end }}
-  {{- range $k := list "vtep-preserve-router" "vtep-direct-udp-port" "vtep-service-local-tenants" "vtep-service-remote-udp" "vtep-service-udp-expiry" "vtep-tcp-fast-open" "vtep-service-preserve-client-ip" "vtep-service-udp" "vtep-service-map-max" "vtep-service-node-port" "vtep-service-cluster-ip" "vtep-draining-peers" }}
+  {{- range $k := list "vtep-preserve-router" "vtep-direct-udp-end" "vtep-remote-direct-udp" "vtep-direct-udp-port" "vtep-service-local-tenants" "vtep-service-remote-udp" "vtep-service-udp-expiry" "vtep-tcp-fast-open" "vtep-service-preserve-client-ip" "vtep-service-udp" "vtep-service-map-max" "vtep-service-node-port" "vtep-service-cluster-ip" "vtep-draining-peers" }}
     {{- if hasKey $.Values.extraConfig $k }}
       {{- fail (printf "configure %s via vtep.experimentalReturnAffinity" $k) }}
     {{- end }}
