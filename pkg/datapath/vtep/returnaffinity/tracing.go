@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 // Copyright Authors of Cilium
+// This file was not reviewed by a human before submission.
 
 package returnaffinity
 
@@ -15,12 +16,23 @@ import (
 )
 
 // Install cleanup before producers. Drain/disable removes in reverse order.
-var managedTracingHooks = []string{
+var timewaitTracingHooks = []string{
 	// TIME-WAIT ownership and packet lifetime.
 	"vtep_tw_destroy", "tw_packet_release", "tw_ack_exit",
 	"tw_packet_created", "vtep_tw_transfer", "tw_ack_enter",
-	// SYN-cookie child and response handoff.
+}
+
+var managedTracingHooks = slices.Concat(timewaitTracingHooks, []string{
 	"ck_child_created", "ck_synack_created",
+})
+
+// TracingHookNames returns a copy in safe attachment order. The isolated
+// TIME-WAIT driver omits the cookie programs; the full agent needs both.
+func TracingHookNames(cookies bool) []string {
+	if cookies {
+		return slices.Clone(managedTracingHooks)
+	}
+	return slices.Clone(timewaitTracingHooks)
 }
 
 func (c *Controller) tracingPath(name string) string {

@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/cilium/cilium/pkg/datapath/vtep/returnaffinity"
 	"github.com/cilium/ebpf"
 	"github.com/cilium/ebpf/link"
 	"github.com/vishvananda/netlink"
@@ -90,7 +91,18 @@ func snapshotAgentAffinity(t *testing.T, root string) agentAffinityGraph {
 		}
 		s.Links[e.Name()] = info.ID
 	}
-	if len(s.Maps) != 20 || len(s.Links) != 8 {
+	maps, hooks := returnaffinity.PinnedMapNames(), returnaffinity.TracingHookNames(true)
+	for _, name := range maps {
+		if s.Maps[name] == 0 {
+			t.Fatalf("missing runtime map %s", name)
+		}
+	}
+	for _, name := range hooks {
+		if s.Links[name] == 0 {
+			t.Fatalf("missing tracing link %s", name)
+		}
+	}
+	if len(s.Maps) != len(maps) || len(s.Links) != len(hooks) {
 		t.Fatalf("incomplete agent runtime: %d maps/%d links", len(s.Maps), len(s.Links))
 	}
 	for _, subdir := range []string{"queues", "cookie_ingress"} {

@@ -7,7 +7,30 @@
 import re
 
 
-def validate_output(output, suites, required_tests=(), *, netkit_l2=False, netkit_l3=False):
+def lifecycle_cases(profile):
+    """One full-agent run per guest. Require the actual milestones, not just its parent."""
+    root = "TestPrivilegedRealAgent" + {"pressure": "Pressure", "cookies": "Cookie"}.get(profile, "") + "Process"
+    steps = ["periodic_GC_preserves_TIMEWAIT_owner", "native_owner_bypasses_overlapping_VTEP_prefix"]
+    if profile == "upgrade":
+        steps += ["upgrade_previous_to_current_preserves_live_connections",
+                  "rollback_current_to_previous_preserves_live_connections"]
+    elif profile == "pressure":
+        steps.append("SIGKILL_restart_under_live_pressure")
+    else:
+        steps.append("SIGKILL_restart_preserves_live_connections")
+    if profile == "refusal":
+        steps.append("unsupported_previous_agent_refuses_without_replacing_live_graph")
+    if profile == "cookies":
+        steps += ["kernel_cookie_children_have_exact_owners",
+                  "periodic_GC_expires_cookie_tombstones_preserving_owners"]
+    if profile != "pressure":
+        steps += ["retirement_prevents_legacy_fallthrough",
+                  "pod_replacement_with_reused_address_and_interface_name",
+                  "disabled_agent_refuses_live_membership", "coordinated_drain_then_disabled_agent"]
+    return [root] + [root + "/" + step for step in steps]
+
+
+def validate_output(output, suites, required_tests=(), *, netkit_l2=False, netkit_l3=False, lifecycle=None):
     """Never infer coverage from a zero exit status alone."""
     results = {}
     active = None
@@ -53,6 +76,12 @@ def validate_output(output, suites, required_tests=(), *, netkit_l2=False, netki
     for name in required_tests:
         if name not in passed or any(t == name or t.startswith(name + "/") for t in skipped):
             errors.append("required test absent, skipped or incomplete: " + name)
+    if lifecycle:
+        live = results.get("live", {})
+        for name in lifecycle_cases(lifecycle):
+            if live.get("passed", []).count(name) != 1 or any(
+                    t == name or t.startswith(name + "/") for t in live.get("skipped", [])):
+                errors.append("missing, skipped or duplicate lifecycle evidence: " + name)
     if netkit_l2 or netkit_l3:
         verified = [(suite, test) for suite, test in devices
                     if test in results[suite]["passed"] and not any(

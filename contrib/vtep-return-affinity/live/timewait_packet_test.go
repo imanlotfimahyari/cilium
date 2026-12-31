@@ -52,7 +52,7 @@ func attachTIMEWAITPackets(t *testing.T, f *handoffFixture) *ebpf.Collection {
 	}
 	t.Cleanup(coll.Close)
 	// Cleanup and exits precede producers; no test connection exists yet.
-	for _, name := range []string{"vtep_tw_destroy", "tw_packet_release", "tw_ack_exit", "tw_packet_created", "vtep_tw_transfer", "tw_ack_enter"} {
+	for _, name := range returnaffinity.TracingHookNames(false) {
 		l, err := link.AttachTracing(link.TracingOptions{Program: coll.Programs[name]})
 		if err != nil {
 			t.Fatalf("attach %s: %v", name, err)

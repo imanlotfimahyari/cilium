@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: (GPL-2.0-only OR BSD-2-Clause)
 # Copyright Authors of Cilium
+# This file was not reviewed by a human before submission.
 
 """Reject invalid transition evidence before allocating or booting a guest."""
 
@@ -46,6 +47,11 @@ class TransitionPreflightTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             for extra, message in [
+                (["--lifecycle", "restart"], "requires --full-agent"),
+                (["--lifecycle", "upgrade", "--full-agent", "current", "--live-tests", "live",
+                  "--timewait-packet-object", "tw", "--report", "result"], "previous agent is required"),
+                (["--lifecycle", "cookies", "--full-agent", "current", "--live-tests", "live",
+                  "--timewait-packet-object", "tw", "--report", "result"], "requires --cookie-core-object"),
                 (["--wireguard-underlay"], "requires --live-tests, --core-object and veth"),
                 (["--handoff6-object", "test.o"], "requires --live-tests and veth"),
                 (["--handoff6-object", "test.o", "--live-tests", "live", "--netkit-l3"], "requires --live-tests and veth"),

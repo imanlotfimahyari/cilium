@@ -4,10 +4,27 @@
 
 import unittest
 
-from validation_results import validate_output
+from validation_results import lifecycle_cases, validate_output
 
 
 class ValidationEvidenceTests(unittest.TestCase):
+    def test_lifecycle_rejects_partial_and_duplicate_evidence(self):
+        for profile in ("restart", "pressure", "cookies", "upgrade", "refusal"):
+            with self.subTest(profile=profile):
+                names = lifecycle_cases(profile)
+                def check(cases):
+                    lines = ["VTEP_SUITE_BEGIN=live", *("--- PASS: " + t + " (1s)" for t in cases),
+                             "VTEP_SUITE_EXIT=live:0", "VTEP_VM_EXIT=0"]
+                    return validate_output("\n".join(lines), ["live"], lifecycle=profile)["status"]
+                self.assertEqual(check(names), "PASS")
+                self.assertEqual(check(names[:-1]), "FAIL")
+                self.assertEqual(check(names + names[-1:]), "FAIL")
+                self.assertEqual(check(names[:1]), "FAIL")
+        self.assertIn("TestPrivilegedRealAgentProcess/rollback_current_to_previous_preserves_live_connections",
+                      lifecycle_cases("upgrade"))
+        self.assertNotIn("TestPrivilegedRealAgentProcess/rollback_current_to_previous_preserves_live_connections",
+                         lifecycle_cases("refusal"))
+
     def test_netkit_requires_device_evidence_in_a_passing_test(self):
         output = "VTEP_SUITE_BEGIN=live\n{}\n--- PASS: TestPacket (1s)\nVTEP_SUITE_EXIT=live:0\nVTEP_VM_EXIT=0\n"
         for marker, expected in [("", "FAIL"), ("VTEP_NETKIT_L2=Other", "FAIL"),

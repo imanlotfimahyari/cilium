@@ -58,6 +58,16 @@ type SocketBundle struct {
 	closed     bool
 }
 
+// PinnedMapNames returns the runtime registry, including the agent-created
+// schema marker but excluding ephemeral observation maps.
+func PinnedMapNames() []string {
+	var names []string
+	for _, spec := range socketMapSpecs(SocketCapacity) {
+		names = append(names, spec.Name)
+	}
+	return names
+}
+
 func socketMapSpecs(capacity uint32) []*ebpf.MapSpec {
 	return sizedSocketMapSpecs(capacity, currentSocketSchema.ServiceMax)
 }

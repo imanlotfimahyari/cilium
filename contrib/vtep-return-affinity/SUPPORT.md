@@ -580,6 +580,30 @@ cc -Wall -Werror contrib/vtep-return-affinity/tests/service_gc.c -o /tmp/vtep-gc
 /tmp/vtep-gc-test
 ```
 
+## Full-agent lifecycle regression
+
+Use freshly rebuilt live tests, agent, BPF objects and sources in
+`privileged_vm.py`. Add one `--lifecycle` profile per clean VM, together with
+`--report`, `--live-tests`, `--timewait-packet-object` and the normal full-agent
+inputs (`--full-agent`, `--source-bpf`, `--clang`, `--netfilter-root`).
+The profile selects the test; do not supply a separate live-test filter.
+Use distinct report and log paths. Increase the timeout for emulation.
+
+| Profile | Required evidence beyond initial traffic, TIME-WAIT and native routing |
+| --- | --- |
+| `restart` | SIGKILL, same map and hook identities, replacement, unsafe disable refusal and drained disable |
+| `pressure` | SIGKILL under active traffic and admission pressure, recovery and new admission |
+| `cookies` | Restart suite with forced-cookie children and tombstone GC; also pass `--cookie-core-object` |
+| `upgrade` | Forward and reverse live transitions with a distinct compatible previous binary and its matching source tree |
+| `refusal` | Restart and recovery after an older agent refuses the runtime; specify `--previous-agent-mode incompatible-schema` or `missing-hashdance` |
+
+Both transition profiles require `--previous-full-agent` and
+`--previous-source-bpf`. A schema 13 binary belongs in the refusal profile,
+not the compatible upgrade profile. Refusal proves no transparent downgrade.
+The runner checks executed subtests as well as the parent, records artifact
+hashes, and rejects guest or QEMU failure. These tests are not evidence of
+a real rolling node upgrade or native performance. Current VM runs pending.
+
 ## Remaining production gates
 
 1. Build/run the matching full agent/operator images in a disposable EKS deployment

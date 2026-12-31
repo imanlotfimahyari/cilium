@@ -161,6 +161,8 @@ func startRealAgentVersion(t *testing.T, f *handoffFixture, run, pins string, en
 		args = append(args, "--datapath-mode=netkit", "--enable-bpf-tproxy=false")
 	} else if useNetkit() {
 		args = append(args, "--datapath-mode=netkit-l2", "--enable-bpf-tproxy=false")
+	} else {
+		args = append(args, "--datapath-mode=veth")
 	}
 	a := &agentProcess{cmd: exec.Command(version.Binary, args...), done: make(chan struct{}), logPath: logPath}
 	a.cmd.Env = []string{"PATH=/bin", "GOMAXPROCS=2", "CILIUM_K8S_NODE_NAME=vtep-lab"}

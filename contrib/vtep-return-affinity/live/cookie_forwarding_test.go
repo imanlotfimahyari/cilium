@@ -59,7 +59,7 @@ func forceServiceOrDirectCookies(t *testing.T, f *handoffFixture) *ebpf.Collecti
 		}
 	})
 	// Release/child hooks precede issuance. No managed agent is simulated here.
-	for _, name := range []string{"vtep_tw_destroy", "tw_packet_release", "tw_ack_exit", "tw_packet_created", "vtep_tw_transfer", "tw_ack_enter", "ck_child_created", "ck_synack_created"} {
+	for _, name := range returnaffinity.TracingHookNames(true) {
 		l, err := link.AttachTracing(link.TracingOptions{Program: coll.Programs[name]})
 		if err != nil {
 			t.Fatalf("attach %s: %v", name, err)

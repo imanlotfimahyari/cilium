@@ -26,7 +26,7 @@ import subprocess
 import tempfile
 import time
 
-from validation_results import validate_output
+from validation_results import lifecycle_cases, validate_output
 
 
 def file_sha256(path):
@@ -107,6 +107,8 @@ def main():
     p.add_argument("--cookie-peer-object", type=Path)
     p.add_argument("--cookie-runtime-object", type=Path)
     p.add_argument("--cookie-core-object", type=Path)
+    p.add_argument("--lifecycle", choices=["restart", "pressure", "cookies", "upgrade", "refusal"],
+                   help="Select and require every milestone of one full-agent test in a clean VM")
     p.add_argument("--full-agent", type=Path)
     p.add_argument("--previous-full-agent", type=Path,
                    help="Distinct previous prototype binary for actual cross-version tests")
@@ -129,6 +131,20 @@ def main():
     p.add_argument("--log", type=Path, required=True)
     p.add_argument("--timeout", type=int, default=240)
     args = p.parse_args()
+    if args.lifecycle:
+        if not (args.full_agent and args.timewait_packet_object and args.live_tests and args.report):
+            p.error("--lifecycle requires --full-agent, --live-tests, --timewait-packet-object and --report")
+        if args.live_test_run != "." or args.handoff6_object or args.wireguard_underlay or args.require_remote_preservation:
+            p.error("--lifecycle requires a dedicated guest without other live test filters")
+        if args.lifecycle == "cookies" and not args.cookie_core_object:
+            p.error("cookies lifecycle requires --cookie-core-object")
+        if bool(args.previous_full_agent) != (args.lifecycle in ("upgrade", "refusal")):
+            p.error("a previous agent is required only for upgrade or refusal lifecycle runs")
+        if (args.lifecycle == "refusal") != (args.previous_agent_mode != "compatible"):
+            p.error("only refusal requires an incompatible previous agent mode")
+        root = lifecycle_cases(args.lifecycle)[0]
+        args.live_test_run = f"^{root}$"
+        args.require_test.append(root)
     if args.accelerator == "kvm" and not os.access("/dev/kvm", os.R_OK | os.W_OK):
         p.error("KVM requested but /dev/kvm is unavailable; native performance validation is blocked")
     if bool(args.recovery_disk) != bool(args.recovery_stage):
@@ -187,6 +203,11 @@ def main():
         provenance = {"agent_sha256": file_sha256(args.full_agent),
                       "bpf_tree_sha256": bpf_tree_sha256(args.source_bpf),
                       "clang_sha256": file_sha256(args.clang)}
+    if args.lifecycle:
+        provenance.update(lifecycle=args.lifecycle, live_tests_sha256=file_sha256(args.live_tests),
+                          timewait_packet_sha256=file_sha256(args.timewait_packet_object))
+        if args.lifecycle == "cookies":
+            provenance["cookie_core_sha256"] = file_sha256(args.cookie_core_object)
     if args.previous_full_agent:
         provenance.update(previous_agent_sha256=file_sha256(args.previous_full_agent),
                           previous_bpf_tree_sha256=bpf_tree_sha256(args.previous_source_bpf),
@@ -502,7 +523,10 @@ poweroff -f
                 if args.live_tests:
                     suites.append("live")
                 log.flush()
-                report = validate_output(args.log.read_text(), suites, args.require_test, netkit_l3=args.netkit_l3, netkit_l2=args.netkit_l2)
+                report = validate_output(args.log.read_text(), suites, args.require_test, netkit_l3=args.netkit_l3, netkit_l2=args.netkit_l2, lifecycle=args.lifecycle)
+                if process.returncode != 0 or result != 0:
+                    report["status"] = "FAIL"
+                    report["errors"].append(f"QEMU exit={process.returncode}, guest exit={result}")
                 report.update(accelerator=args.accelerator, netkit_l3=args.netkit_l3, netkit_l2=args.netkit_l2,
                               vcpus=args.cpus or (2 if args.full_agent else 1),
                               memory=args.memory,
