@@ -20,6 +20,7 @@ import (
 
 func TestJournalRejectsAmbiguousOrFutureStateWithoutRewriting(t *testing.T) {
 	for name, body := range map[string]string{
+		"conflicting_netkit":  `{"Version":2,"BootID":"test","Namespaces":{"1":{"Cookie":1,"Phase":"ready","NetkitL2":true,"NetkitL3":true}}}`,
 		"future_field":        `{"Version":2,"BootID":"test","Namespaces":{},"FutureOwnership":true}`,
 		"nested_future_field": `{"Version":2,"BootID":"test","Namespaces":{"1":{"Cookie":1,"Phase":"retired","FutureOwner":2}}}`,
 		"duplicate_history":   `{"Version":2,"BootID":"test","Namespaces":{},"Retired":[{"First":1,"Last":2}],"Retired":[]}`,
@@ -48,6 +49,26 @@ func TestJournalRejectsAmbiguousOrFutureStateWithoutRewriting(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestJournalRestoresEndpointModes(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "journal")
+	j := socketJournal{Version: journalVersion, BootID: "test", Namespaces: map[uint64]membership{}}
+	for _, r := range []EndpointRegistration{{Cookie: 1}, {Cookie: 2, NetkitL2: true}, {Cookie: 3, NetkitL3: true}} {
+		j.Namespaces[r.Cookie] = membership{EndpointRegistration: r, Phase: "ready"}
+	}
+	if err := writeJournal(path, j); err != nil {
+		t.Fatal(err)
+	}
+	got, err := readJournal(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for cookie, want := range j.Namespaces {
+		if got.Namespaces[cookie] != want {
+			t.Fatalf("endpoint mode changed on restore: got %+v, want %+v", got.Namespaces[cookie], want)
+		}
 	}
 }
 

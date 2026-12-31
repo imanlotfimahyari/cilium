@@ -174,9 +174,9 @@ func TestPrivilegedSocketControllerLifecycle(t *testing.T) {
 	})
 	n := newControllerNamespace(t, "vtep-ctrl")
 	wrong := n.r
-	wrong.NetkitL2 = !wrong.NetkitL2
+	wrong.NetkitL2, wrong.NetkitL3 = !n.r.NetkitL2, n.r.NetkitL2
 	if _, err := inspectNamespace(wrong, true); err == nil {
-		t.Fatal("registered wrong link kind")
+		t.Fatal("registered wrong link kind or Netkit mode")
 	}
 	if err := c.Prepare(n.r); err != nil {
 		t.Fatal(err)
