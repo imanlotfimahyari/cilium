@@ -631,3 +631,41 @@ a real rolling node upgrade or native performance. Current VM runs pending.
    behavior with controlled resources, loss/reordering and offload settings.
 4. Obtain independent architectural/security review, actionable diagnostics and
    an agreed maintenance/support scope. Optional protocols are separate extensions.
+
+## Native TCP latency and connection churn
+
+Use two isolated Linux hosts and the existing echo probe. No cluster API is
+required. From the repository root, build the server and benchmark binaries:
+
+```sh
+CGO_ENABLED=0 go build -o probe ./contrib/vtep-return-affinity/k8s/probe
+CGO_ENABLED=0 go test -c -o bench ./contrib/vtep-return-affinity/k8s/probe
+```
+
+On the backend, run `./probe -mode serve -target "$LISTEN"` with an explicit
+lab IPv4 address and port. On the external client, set `VTEP_LAB_TARGET` to
+the lab destination (private or benchmark IPv4 address and port). Verify
+traffic actually traverses the intended ingress and backend on both arms.
+Loopback only tests the tool. Run each mode separately, for example:
+
+```sh
+export VTEP_LAB_TARGET
+./bench -test.run='^$' -test.bench='^BenchmarkReturnTCP$/^persistent$' -test.cpu=1,4 -test.benchtime=30s -test.count=5
+./bench -test.run='^$' -test.bench='^BenchmarkReturnTCP$/^connect$' -test.cpu=1,4 -test.benchtime=100x
+```
+
+Persistent workers include one initial dial each, then check the connection
+ID on every round trip without reconnecting. Connect workers dial, exchange
+one request/reply and close each time. There is a two-second deadline per
+operation. Errors invalidate the run. Percentiles are per-operation bucket
+ceilings (at most 3.125% rounding); requests/s is aggregate. Go's ns/op at
+concurrency above one is not individual request latency.
+
+Compare alternating disabled and enabled runs only on a route functional in
+both configurations, e.g. one gateway with symmetric baseline return routing.
+Drain before switching. Record commit, kernel, CPU placement, offloads, MTU,
+node CPU, memory, drops and map headroom alongside results. Start churn below
+available capacity; include Go benchmark calibration connections and wait for
+reclamation between runs. Exhaustion is a separate pressure result. If the
+disabled path cannot return packets, report that limitation instead of an
+overhead percentage.
