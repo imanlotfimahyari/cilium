@@ -236,6 +236,22 @@ cannot be enumerated by gateway, so removal requires **no selected namespaces**
 and empty tracking hashes, including both Service maps and pending proofs.
 Permanent UDP entries or unconfirmed remote closes can block this procedure.
 
+For one already cordoned node, the optional helper can run the begin,
+eviction and status steps. First review the read-only plan:
+
+```sh
+python3 contrib/vtep-return-affinity/workload_drain.py --context "$CONTEXT" \
+  --node "$NODE" --agent "$AGENT_POD" --workload "$NAMESPACE/$POD"
+```
+
+Repeat `--workload` for each managed pod. Add `--apply` to fence and submit
+UID-guarded policy/v1 evictions. The helper waits for the selected pods to
+leave and the agent's positive empty-state verdict. It stops on eviction
+refusal, never falls back to deletion and never uncordons or releases the
+fence. After a partial run, inspect the node and rerun with the remaining
+pods only (no workload arguments for the fence and empty-state check).
+The helper does not establish that other nodes or external senders are safe.
+
 Remove just the old entry from the endpoint, MAC, CIDR, tenant and drain
 lists, keeping all survivors held and a matching successor with the same
 tenant and permissions. Roll again. If interrupted after intent was saved,
