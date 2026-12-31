@@ -217,8 +217,27 @@ a full drain and disable removes it. Requires one free gateway slot.
    After all nodes agree, remove only the new IP from `drainingPeers`,
    roll again, check status, then send new connections to it.
 4. For rollback, hold the new address first, then release both holds on
-   the old one. Keep both peer entries. Removal still needs drain/disable;
-   an admission hold does not fence an untrusted or decommissioned device.
+   the old one. Keep both entries until the removal procedure below.
+   Admission holds do not fence untrusted or decommissioned devices.
+
+### Remove a drained gateway without disabling the runtime
+
+This is a maintenance operation, not a live migration. Fence the old IP
+externally and keep senders stopped. Manually drain that IP, configure
+all peers in `drainingPeers`, and roll the agents. Retire selected pods
+on each participating node and allow collection to finish. Socket storage
+cannot be enumerated by gateway, so removal requires **no selected namespaces**
+and empty tracking hashes, including both Service maps and pending proofs.
+Permanent UDP entries or unconfirmed remote closes can block this procedure.
+
+Remove just the old entry from the endpoint, MAC, CIDR, tenant and drain
+lists, keeping all survivors held and a matching successor with the same
+tenant and permissions. Roll again. If interrupted after intent was saved,
+retry the same configuration. After verifying every node, release the
+survivors and restore workloads. The controller retains all runtime pins
+except the removed peer entry. Reuse of that IP or clearing the 64-address
+retirement history requires a drained disable. Do not mix versions during
+a gateway transition.
 
 ### Same-gateway MAC rotation
 

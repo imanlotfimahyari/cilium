@@ -331,5 +331,45 @@ func TestStagedGatewayAddition(t *testing.T) {
 	reject()
 	j.PendingAdd = nil
 	j.Peers = []Peer{next, old}
+	j.Namespaces = map[uint64]membership{1: {Phase: "ready"}}
+	reject()
+}
+
+func TestGatewayRemoval(t *testing.T) {
+	a := Peer{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}, ServiceIdentity: 128}
+	b := a
+	b.Address[3]++
+	b.MAC[1]++
+	j := socketJournal{Initialized: true, Peers: []Peer{a, b}}
+	c := Controller{peers: []Peer{b}, draining: map[[4]byte]bool{b.Address: true}}
+	reject := func() {
+		t.Helper()
+		if c.checkRotation(j) == nil {
+			t.Fatal("unsafe gateway removal accepted")
+		}
+	}
+	if p, err := c.removal(j); err != nil || p != a {
+		t.Fatal(p, err)
+	}
+	j.Namespaces = map[uint64]membership{1: {Phase: "ready"}}
+	reject()
+	j.Namespaces = nil
+	c.draining[b.Address] = false
+	reject()
+	c.draining[b.Address] = true
+	j.PendingRemoval = &b
+	reject()
+	j.PendingRemoval = &a
+	if err := c.checkRotation(j); err != nil {
+		t.Fatal(err)
+	}
+	c.peers[0].ServiceIdentity++
+	reject()
+	c.peers[0] = b
+	j.PendingRemoval = nil
+	j.Peers = []Peer{b}
+	j.RetiredPeers = [][4]byte{a.Address}
+	c.peers = []Peer{a, b}
+	c.draining[a.Address] = true
 	reject()
 }

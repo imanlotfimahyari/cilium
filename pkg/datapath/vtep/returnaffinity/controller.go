@@ -73,6 +73,15 @@ func (c *Controller) peerValue(p Peer) (v [8]byte) {
 // Require an explicit deployment hold as well as an existing manual hold.
 // If interrupted, only the journaled target can finish the transition.
 func (c *Controller) checkRotation(j socketJournal) error {
+	for _, p := range c.peers {
+		if slices.Contains(j.RetiredPeers, p.Address) {
+			return fmt.Errorf("retired gateway address cannot be reused until disable")
+		}
+	}
+	if j.PendingRemoval != nil || len(c.peers) < len(j.Peers) {
+		_, err := c.removal(j)
+		return err
+	}
 	if j.PendingAdd != nil || len(c.peers) > len(j.Peers) {
 		_, _, err := c.replacement(j)
 		return err
@@ -141,6 +150,9 @@ func (c *Controller) restoreAdmission() error {
 		return fmt.Errorf("missing pinned Service tenant")
 	}
 	m := c.bundle.maps[SocketPeerMap]
+	if len(c.peers) < len(c.journal.Peers) {
+		return c.removeGateway(m)
+	}
 	if len(c.peers) > len(c.journal.Peers) {
 		return c.stageGateway(m)
 	}
@@ -372,6 +384,8 @@ func (c *Controller) Start() (err error) {
 		}
 		j.PendingMAC = nil
 		j.PendingAdd = nil
+		j.PendingRemoval = nil
+		j.RetiredPeers = nil
 		j.Disabled, j.Initialized = true, false
 		if j.BootID != boot {
 			j.Namespaces = make(map[uint64]membership)
@@ -883,7 +897,7 @@ func (c *Controller) ConfigureLocalTenants(allocate func(string, uint32) (uint32
 
 func (c *Controller) resolveTenants(j socketJournal) error {
 	restore := j.Version != 0 && !j.Disabled
-	if restore && (len(j.Peers) > len(c.peers) || len(c.peers) > len(j.Peers)+1) {
+	if restore && (len(j.Peers) > len(c.peers)+1 || len(c.peers) > len(j.Peers)+1) {
 		return fmt.Errorf("VTEP tenant set changed")
 	}
 	resolved := slices.Clone(c.peers)

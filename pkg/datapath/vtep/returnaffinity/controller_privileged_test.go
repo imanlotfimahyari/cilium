@@ -428,3 +428,70 @@ func TestPrivilegedStageHeldGateway(t *testing.T) {
 		t.Fatal("staging not durable", err)
 	}
 }
+
+func TestPrivilegedGatewayRemoval(t *testing.T) {
+	testutils.PrivilegedTest(t)
+	a := Peer{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}}
+	b := Peer{Address: [4]byte{192, 0, 2, 2}, MAC: [6]byte{2, 2}}
+	c := Controller{peers: []Peer{b}, draining: map[[4]byte]bool{b.Address: true}, bundle: &SocketBundle{maps: map[string]*ebpf.Map{}}}
+	c.cfg.Journal = filepath.Join(t.TempDir(), "journal")
+	before := socketJournal{Version: journalVersion, BootID: "test", Namespaces: map[uint64]membership{}, Initialized: true, Peers: []Peer{a, b}}
+	c.journal = before
+	for _, spec := range sizedSocketMapSpecs(4, 4) {
+		if spec.Type != ebpf.Hash {
+			continue
+		}
+		m, err := ebpf.NewMap(spec)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer m.Close()
+		c.bundle.maps[spec.Name] = m
+	}
+	m := c.bundle.maps[SocketPeerMap]
+	if err := m.Put(b.Address, c.peerValue(b)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.removeGateway(m); err == nil {
+		t.Fatal("accepted missing predecessor")
+	}
+	if err := m.Put(a.Address, c.peerValue(a)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.removeGateway(m); err == nil {
+		t.Fatal("no manual drain")
+	}
+	held, err := c.admissionValue(a, c.peerValue(a), "drain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Put(a.Address, held); err != nil {
+		t.Fatal(err)
+	}
+	rev := c.bundle.maps[ServiceReverseMap]
+	if err := rev.Put([12]byte{}, [72]byte{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.removeGateway(m); err == nil {
+		t.Fatal("live reservation ignored")
+	}
+	if err := rev.Delete([12]byte{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.removeGateway(m); err != nil {
+		t.Fatal(err)
+	}
+	var got [8]byte
+	if err := m.Lookup(a.Address, &got); !errors.Is(err, ebpf.ErrKeyNotExist) {
+		t.Fatal("predecessor retained", err)
+	}
+	c.journal = before
+	c.journal.PendingRemoval = &a
+	if err := c.removeGateway(m); err != nil {
+		t.Fatal("resume after deletion", err)
+	}
+	j, err := readJournal(c.cfg.Journal)
+	if err != nil || j.PendingRemoval != nil || len(j.RetiredPeers) != 1 || j.RetiredPeers[0] != a.Address || len(j.Peers) != 1 || j.Peers[0] != b {
+		t.Fatal("invalid removal journal", err)
+	}
+}

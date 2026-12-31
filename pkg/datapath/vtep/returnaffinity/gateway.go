@@ -320,3 +320,126 @@ func (c *Controller) stageGateway(m *ebpf.Map) error {
 	c.journal = done
 	return nil
 }
+
+// A removal is a separate rollout, never a simultaneous replacement. Keep
+// the tenant slot alive so its pinned permissions need no concurrent edits.
+func (c *Controller) removal(j socketJournal) (Peer, error) {
+	bad := fmt.Errorf("gateway removal requires drained namespaces, one removed address and unchanged held survivors with a matching tenant")
+	if !j.Initialized || j.PendingMAC != nil || j.PendingAdd != nil || len(j.Namespaces) != 0 ||
+		len(j.RetiredPeers) >= 64 || len(j.Peers) != len(c.peers)+1 || len(c.peers) == 0 {
+		return Peer{}, bad
+	}
+	var removed Peer
+	i := 0
+	for _, p := range j.Peers {
+		if i < len(c.peers) && c.peers[i] == p {
+			if !c.draining[p.Address] {
+				return Peer{}, bad
+			}
+			i++
+			continue
+		}
+		if removed != (Peer{}) {
+			return Peer{}, bad
+		}
+		removed = p
+	}
+	if i != len(c.peers) || removed.Address == [4]byte{} || slices.Contains(j.RetiredPeers, removed.Address) ||
+		(j.PendingRemoval != nil && *j.PendingRemoval != removed) {
+		return Peer{}, bad
+	}
+	for _, p := range c.peers {
+		if p.Address == removed.Address {
+			return Peer{}, bad
+		}
+		p.Address, p.MAC = removed.Address, removed.MAC
+		if p == removed {
+			return removed, nil
+		}
+	}
+	return Peer{}, bad
+}
+
+// No selected namespaces means no live socket owners can submit packets.
+// Require every other hash holding packet, request or Service evidence to
+// be empty too. Derive this list from the schema so new hashes fail closed.
+func (c *Controller) checkGatewayQuiescence() error {
+	for _, spec := range socketMapSpecs(SocketCapacity) {
+		if spec.Type != ebpf.Hash || spec.Name == SocketPeerMap || spec.Name == ServiceIdentityMap {
+			continue
+		}
+		m := c.bundle.maps[spec.Name]
+		if m == nil {
+			return fmt.Errorf("missing ownership map %s", spec.Name)
+		}
+		k, err := m.NextKeyBytes(nil)
+		if err != nil {
+			return fmt.Errorf("check %s: %w", spec.Name, err)
+		}
+		if k != nil {
+			return fmt.Errorf("drain gateway ownership map %s before removal", spec.Name)
+		}
+	}
+	return nil
+}
+
+func (c *Controller) removeGateway(m *ebpf.Map) error {
+	old, err := c.removal(c.journal)
+	if err != nil {
+		return err
+	}
+	present := false
+	seen := map[[4]byte]bool{}
+	it := m.Iterate()
+	var addr [4]byte
+	var v [8]byte
+	for it.Next(&addr, &v) {
+		i := slices.IndexFunc(c.journal.Peers, func(p Peer) bool { return p.Address == addr })
+		if i < 0 || seen[addr] {
+			return fmt.Errorf("unexpected gateway pin during removal")
+		}
+		seen[addr] = true
+		want, err := c.admissionValue(c.journal.Peers[i], v, "status")
+		flags := binary.NativeEndian.Uint16(v[6:])
+		if err != nil || want != v || flags&peerDrain == 0 {
+			return fmt.Errorf("all gateway pins must already be held")
+		}
+		if addr == old.Address {
+			if flags&peerManualDrain == 0 {
+				return fmt.Errorf("removed gateway requires a manual hold")
+			}
+			present = true
+		}
+	}
+	if err := it.Err(); err != nil {
+		return err
+	}
+	if len(seen) != len(c.journal.Peers) && (present || len(seen) != len(c.peers) || c.journal.PendingRemoval == nil) {
+		return fmt.Errorf("missing gateway pin without removal intent")
+	}
+	if err := c.checkGatewayQuiescence(); err != nil {
+		return err
+	}
+	if c.journal.PendingRemoval == nil {
+		intent := c.journal
+		intent.PendingRemoval = &old
+		if err := writeJournal(c.cfg.Journal, intent); err != nil {
+			return err
+		}
+		c.journal = intent
+	}
+	if present {
+		if err := m.Delete(old.Address); err != nil {
+			return err
+		}
+	}
+	done := c.journal
+	done.PendingRemoval = nil
+	done.Peers = slices.Clone(c.peers)
+	done.RetiredPeers = append(slices.Clone(done.RetiredPeers), old.Address)
+	if err := writeJournal(c.cfg.Journal, done); err != nil {
+		return err
+	}
+	c.journal = done
+	return nil
+}

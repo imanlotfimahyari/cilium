@@ -67,15 +67,17 @@ type membership struct {
 }
 
 type socketJournal struct {
-	Version     int
-	BootID      string
-	Initialized bool
-	Disabled    bool
-	Peers       []Peer
-	PendingAdd  []Peer `json:",omitempty"`
-	PendingMAC  []Peer `json:",omitempty"`
-	Namespaces  map[uint64]membership
-	Retired     []cookieRange `json:",omitempty"`
+	Version        int
+	BootID         string
+	Initialized    bool
+	Disabled       bool
+	Peers          []Peer
+	RetiredPeers   [][4]byte `json:",omitempty"`
+	PendingRemoval *Peer     `json:",omitempty"`
+	PendingAdd     []Peer    `json:",omitempty"`
+	PendingMAC     []Peer    `json:",omitempty"`
+	Namespaces     map[uint64]membership
+	Retired        []cookieRange `json:",omitempty"`
 }
 
 func (j socketJournal) retired(cookie uint64) bool {
