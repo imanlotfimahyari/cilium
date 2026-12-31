@@ -19,6 +19,8 @@ import (
 
 // Cell owns the socket controller, not the superseded CT/guard experiment.
 var Cell = cell.Module("vtep-return-affinity", "Experimental tunnel socket return affinity",
+	cell.Config(relayConfig{}),
+	cell.Invoke(registerCloseRelay),
 	cell.Provide(provideController, gatewayCommands))
 
 func provideController(lc cell.Lifecycle, logger *slog.Logger) *Controller {

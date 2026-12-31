@@ -90,6 +90,15 @@ class HelmAffinityTests(unittest.TestCase):
             opts["serviceMapMax"] = size
             self.assertNotEqual(self.render(values, check=False).returncode, 0)
 
+    def test_close_relay(self):
+        values = self.enabled()
+        opts = values["vtep"]["experimentalReturnAffinity"]
+        self.assertNotIn("vtep-close-relay-dir", yaml.safe_load(self.render(values).stdout)["data"])
+        opts["closeRelayDir"] = "/run/vtep"
+        self.assertEqual(yaml.safe_load(self.render(values).stdout)["data"]["vtep-close-relay-dir"], "/run/vtep")
+        opts["closeRelayDir"] = "relative"
+        self.assertNotEqual(self.render(values, check=False).returncode, 0)
+
     def test_preserve_router(self):
         values = self.enabled()
         opts = values["vtep"]["experimentalReturnAffinity"]

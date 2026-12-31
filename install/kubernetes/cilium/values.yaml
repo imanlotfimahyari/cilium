@@ -2861,6 +2861,9 @@ vtep:
     preserveClientIP: false
     # -- Cilium router IPv4 of the sole ingress node. Required for remote TCP client preservation.
     preserveRouter: ""
+    # -- Absolute directory mounted per node with tls.crt, tls.key, ca.crt and nodes.
+    # Empty disables mutual TLS observation of remote TCP closes.
+    closeRelayDir: ""
     # -- Experimental cookie-bearing Fast Open for direct IPv4 pod and Service TCP.
     tcpFastOpen: false
     # -- Permit routable IPv4 NodePort frontends with Cluster traffic policy.

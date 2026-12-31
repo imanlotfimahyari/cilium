@@ -205,7 +205,7 @@ during the scan. Verify workload drain separately. This does not migrate flows.
 
 This changes admission for **new** flows. It does not move connections or
 revoke trust in the old gateway. Keep the old IP under your control until
-a full drain and disable removes it. Requires one free gateway slot.
+the drained removal procedure below completes. Requires one free gateway slot.
 
 1. Manually drain the old IP on every node. Keep existing traffic on it.
 2. Keep all existing entries unchanged and add one trusted peer to the
@@ -286,7 +286,7 @@ The gateway status sample includes `incomplete_remote_fin` for active remote
 TCP entries with partial FIN evidence and `permanent_remote_udp` for remote
 UDP entries without a deadline. Neither count proves backend retirement.
 
-### Remote TCP close relay (operator-run lab only)
+### Remote TCP close observation
 
 A backend sockops callback records established Service children with no local
 reverse entry, and marks a close only for the same socket cookie, peer,
@@ -296,7 +296,31 @@ none of those events closes a reservation. The pinned Service map layout is
 unchanged. For remote TCP only, its unused child-cookie slot stores an
 ingress allocation timestamp. Older entries without a stamp are ineligible.
 
-Run from this directory on a trusted administration host with Python 3 and
+**Optional native agent relay.** Set `vtep.experimentalReturnAffinity.closeRelayDir`
+(agent `--vtep-close-relay-dir`) to an absolute, read-only directory supplied
+per node using volume mounts. Empty by default. Supply:
+
+- `tls.crt` and `tls.key`: a unique node certificate chain and matching key
+  for both client and server authentication. Its only IP SAN must be the
+  actual IPv4 tunnel endpoint on this node. Never share keys across agents.
+- `ca.crt`: dedicated relay CA bundle. `nodes`: whitespace-separated trusted
+  tunnel IPv4 addresses including this node. Restrict TCP 4249 to these nodes.
+  Do not NAT this connection. Roll the agents to reload files.
+
+Every five seconds after a scan, ingress requests up to 512 matching witnesses
+per batch over mutually authenticated TLS 1.3. The backend checks the source
+address against the client certificate; ingress checks the backend tunnel
+address against the server certificate. The backend returns socket cookies
+only for the requested translated tuples, peers and handshake sequences.
+A live observation then a closed observation from the same backend process,
+socket and allocation are required. The ingress BPF program rechecks both
+map directions before starting the 120-second quiet period. Missing evidence,
+restart or an unreachable peer never authorizes reclamation. Short flows
+between polls can be missed. This trusts the participating agents and secures
+only the control channel; it does not encrypt data traffic. Loopback transport
+tests do not establish multi-node behavior. Measure polling costs before use.
+
+**Manual alternative.** Run from this directory on a trusted administration host with Python 3 and
 kubectl access to both agent pods. Supply explicit context and pod names.
 Use only when the backend pod's host IP is its IPv4 tunnel endpoint.
 
@@ -314,8 +338,7 @@ allocation unchanged. A pod change stops the process. The ingress rechecks
 both map directions and atomically starts the normal 120-second quiet period.
 The agent trusts its local admin shell to attest the backend observation;
 the ingress does **not** independently authenticate a backend signature.
-Do not expose that command to untrusted callers. This is not a built-in
-cluster notification service. Polling transfers flow metadata via the
+Do not expose that command to untrusted callers. This manual path is independent of the native relay. Polling transfers flow metadata via the
 Kubernetes API and may be expensive on busy nodes. Short connections, TFO
 data, missed callbacks or observations and changed agents may require the
 manual procedure. No live Kubernetes or kernel validation has been performed.
@@ -476,7 +499,7 @@ saved SYN metadata, policy, and restart on Netkit are unverified. Do not treat t
 
 | Area | Limit |
 | --- | --- |
-| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, multi-ingress client IP preservation, general NAT, remote direct-pod UDP affinity, SCTP and DSR |
+| Service shapes | Internal-only ClusterIP, ExternalIP and host-port frontends, `externalTrafficPolicy: Local`, multi-ingress client IP preservation, general NAT, unrestricted direct UDP, SCTP and DSR |
 | Network integrations | endpoint routes, IPv6, IPsec/WireGuard, proxies/ztunnel, ClusterMesh Service relays and peer failover |
 | TCP paths | Native/ordinary-cluster SYN-cookie handshakes, native SYN payloads, cookieless TFO and general socketless data/reset replies |
 | Packet forms/buffering | IP options/fragments and arbitrary neighbor buffering/cloning/offload combinations outside the reviewed proof path |
