@@ -73,6 +73,10 @@ func (c *Controller) peerValue(p Peer) (v [8]byte) {
 // Require an explicit deployment hold as well as an existing manual hold.
 // If interrupted, only the journaled target can finish the transition.
 func (c *Controller) checkRotation(j socketJournal) error {
+	if j.PendingAdd != nil || len(c.peers) > len(j.Peers) {
+		_, _, err := c.replacement(j)
+		return err
+	}
 	if len(j.Peers) != len(c.peers) || (j.PendingMAC != nil &&
 		(!slices.Equal(j.PendingMAC, c.peers) || slices.Equal(j.Peers, c.peers))) {
 		return fmt.Errorf("changed peer set or incomplete gateway MAC rotation")
@@ -137,6 +141,9 @@ func (c *Controller) restoreAdmission() error {
 		return fmt.Errorf("missing pinned Service tenant")
 	}
 	m := c.bundle.maps[SocketPeerMap]
+	if len(c.peers) > len(c.journal.Peers) {
+		return c.stageGateway(m)
+	}
 	changes := make(map[uint32][8]byte)
 	for i, p := range c.peers {
 		key := binary.NativeEndian.Uint32(p.Address[:])
@@ -364,6 +371,7 @@ func (c *Controller) Start() (err error) {
 			return err
 		}
 		j.PendingMAC = nil
+		j.PendingAdd = nil
 		j.Disabled, j.Initialized = true, false
 		if j.BootID != boot {
 			j.Namespaces = make(map[uint64]membership)
@@ -875,7 +883,7 @@ func (c *Controller) ConfigureLocalTenants(allocate func(string, uint32) (uint32
 
 func (c *Controller) resolveTenants(j socketJournal) error {
 	restore := j.Version != 0 && !j.Disabled
-	if restore && len(j.Peers) != len(c.peers) {
+	if restore && (len(j.Peers) > len(c.peers) || len(c.peers) > len(j.Peers)+1) {
 		return fmt.Errorf("VTEP tenant set changed")
 	}
 	resolved := slices.Clone(c.peers)
@@ -887,8 +895,17 @@ func (c *Controller) resolveTenants(j socketJournal) error {
 		}
 		var previous uint32
 		if restore {
-			old := j.Peers[i]
-			if old.Address != p.Address || old.ServiceLabel != p.ServiceLabel || old.ServiceIdentity != p.ServiceIdentity || old.LocalPolicyID == 0 {
+			// Match by address, since a new IP may sort before every old one.
+			// A staged peer may only reuse a pre-existing tenant allocation.
+			k := slices.IndexFunc(j.Peers, func(q Peer) bool { return q.Address == p.Address })
+			if k < 0 && len(c.peers) == len(j.Peers)+1 {
+				k = slices.IndexFunc(j.Peers, func(q Peer) bool { return q.ServiceIdentity == p.ServiceIdentity && q.ServiceLabel == p.ServiceLabel })
+			}
+			if k < 0 {
+				return fmt.Errorf("unknown VTEP tenant or gateway")
+			}
+			old := j.Peers[k]
+			if old.ServiceLabel != p.ServiceLabel || old.ServiceIdentity != p.ServiceIdentity || old.LocalPolicyID == 0 {
 				return fmt.Errorf("VTEP tenant mapping or identity mode changed; drain and disable first")
 			}
 			previous = old.LocalPolicyID

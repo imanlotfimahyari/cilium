@@ -284,3 +284,52 @@ func TestPreserveRouter(t *testing.T) {
 		t.Fatal("gateway cannot be ingress router")
 	}
 }
+
+func TestStagedGatewayAddition(t *testing.T) {
+	old := Peer{Address: [4]byte{192, 0, 2, 2}, MAC: [6]byte{2, 2}, ServiceLabel: "vtep-tenant-a", ServiceIdentity: 128, LocalPolicyID: 0x1000011}
+	next := old
+	next.Address[3], next.MAC[1] = 1, 1
+	j := socketJournal{Version: journalVersion, Initialized: true, Peers: []Peer{old}}
+	c := Controller{peers: []Peer{next, old}, draining: map[[4]byte]bool{next.Address: true, old.Address: true}}
+	c.localTenant = func(label string, id uint32) (uint32, error) {
+		if id != old.LocalPolicyID || label != old.ServiceLabel {
+			t.Fatal("tenant lost during insertion")
+		}
+		return id, nil
+	}
+	c.peers[0].LocalPolicyID = 0
+	if err := c.resolveTenants(j); err != nil {
+		t.Fatal(err)
+	}
+	if a, b, err := c.replacement(j); err != nil || a != old || b != next {
+		t.Fatal("sorted addition", err)
+	}
+	reject := func() {
+		t.Helper()
+		if c.checkRotation(j) == nil {
+			t.Fatal("unsafe staging accepted")
+		}
+	}
+	for _, p := range []Peer{next, old} {
+		delete(c.draining, p.Address)
+		reject()
+		c.draining[p.Address] = true
+	}
+	c.peers[0].ServiceFlags = PeerUDP
+	reject()
+	c.peers[0] = next
+	c.peers[0].ServiceIdentity++
+	reject()
+	c.peers[0] = next
+	j.PendingAdd = []Peer{next, old}
+	if err := c.checkRotation(j); err != nil {
+		t.Fatal(err)
+	}
+	c.peers[0].MAC[1]++
+	reject()
+	c.peers = []Peer{old}
+	reject()
+	j.PendingAdd = nil
+	j.Peers = []Peer{next, old}
+	reject()
+}

@@ -215,3 +215,108 @@ func incompleteRemoteClose(v [72]byte) bool {
 		binary.NativeEndian.Uint64(v[32:40]) == 0 &&
 		(binary.NativeEndian.Uint64(v[40:48])|binary.NativeEndian.Uint64(v[48:56]))&(1<<32) != 0
 }
+
+// replacement admits one additional, held IP. Never re-key socket ownership
+// or remove an old address while delayed packets may still refer to it.
+func (c *Controller) replacement(j socketJournal) (Peer, Peer, error) {
+	bad := fmt.Errorf("gateway staging requires one held addition and one held matching predecessor")
+	if !j.Initialized || j.PendingMAC != nil || len(c.peers) != len(j.Peers)+1 ||
+		(j.PendingAdd != nil && !slices.Equal(j.PendingAdd, c.peers)) {
+		return Peer{}, Peer{}, bad
+	}
+	var next, old Peer
+	i := 0
+	for _, p := range c.peers {
+		if i < len(j.Peers) && p == j.Peers[i] {
+			i++
+			continue
+		}
+		if next != (Peer{}) || !c.draining[p.Address] {
+			return Peer{}, Peer{}, bad
+		}
+		next = p
+	}
+	if i != len(j.Peers) {
+		return Peer{}, Peer{}, bad
+	}
+	for _, p := range j.Peers {
+		if p.Address == next.Address {
+			return Peer{}, Peer{}, bad
+		}
+		q := p
+		q.Address, q.MAC = next.Address, next.MAC
+		if q == next && c.draining[p.Address] {
+			if old != (Peer{}) {
+				return Peer{}, Peer{}, bad
+			}
+			old = p
+		}
+	}
+	if old == (Peer{}) {
+		return Peer{}, Peer{}, bad
+	}
+	return old, next, nil
+}
+
+// Require the old manual drain to predate staging. Commit the intent before
+// inserting the new pin. A restart can only complete the same held addition.
+func (c *Controller) stageGateway(m *ebpf.Map) error {
+	old, next, err := c.replacement(c.journal)
+	if err != nil {
+		return err
+	}
+	var k uint32
+	var v [8]byte
+	it := m.Iterate()
+	seen := map[[4]byte]bool{}
+	for it.Next(&k, &v) {
+		var addr [4]byte
+		binary.NativeEndian.PutUint32(addr[:], k)
+		if seen[addr] {
+			return fmt.Errorf("duplicate gateway pin")
+		}
+		seen[addr] = true
+		if addr == next.Address {
+			if c.journal.PendingAdd == nil || v != c.peerValue(next) {
+				return fmt.Errorf("unexpected staged gateway pin")
+			}
+			continue
+		}
+		i := slices.IndexFunc(c.journal.Peers, func(p Peer) bool { return p.Address == addr })
+		if i < 0 {
+			return fmt.Errorf("unrecognized pinned gateway")
+		}
+		want, err := c.admissionValue(c.journal.Peers[i], v, "status")
+		if err != nil || want != v || (addr == old.Address && binary.NativeEndian.Uint16(v[6:])&peerManualDrain == 0) {
+			return fmt.Errorf("staging requires unchanged existing pins and a manual predecessor drain")
+		}
+	}
+	if err := it.Err(); err != nil {
+		return err
+	}
+	for _, p := range c.journal.Peers {
+		if !seen[p.Address] {
+			return fmt.Errorf("missing gateway pin during staging")
+		}
+	}
+	if c.journal.PendingAdd == nil {
+		intent := c.journal
+		intent.PendingAdd = slices.Clone(c.peers)
+		if err := writeJournal(c.cfg.Journal, intent); err != nil {
+			return err
+		}
+		c.journal = intent
+	}
+	if !seen[next.Address] {
+		if err := m.Update(binary.NativeEndian.Uint32(next.Address[:]), c.peerValue(next), ebpf.UpdateNoExist); err != nil {
+			return err
+		}
+	}
+	done := c.journal
+	done.Peers, done.PendingAdd = done.PendingAdd, nil
+	if err := writeJournal(c.cfg.Journal, done); err != nil {
+		return err
+	}
+	c.journal = done
+	return nil
+}

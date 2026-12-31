@@ -378,3 +378,53 @@ func TestPrivilegedSocketControllerLifecycle(t *testing.T) {
 		t.Fatal("drained disable retained socket attachments")
 	}
 }
+
+func TestPrivilegedStageHeldGateway(t *testing.T) {
+	testutils.PrivilegedTest(t)
+	m, err := ebpf.NewMap(&ebpf.MapSpec{Type: ebpf.Hash, KeySize: 4, ValueSize: 8, MaxEntries: 64})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer m.Close()
+	old := Peer{Address: [4]byte{192, 0, 2, 2}, MAC: [6]byte{2, 2}}
+	next := Peer{Address: [4]byte{192, 0, 2, 1}, MAC: [6]byte{2, 1}}
+	c := Controller{peers: []Peer{next, old}, draining: map[[4]byte]bool{next.Address: true, old.Address: true}}
+	c.cfg.Journal = filepath.Join(t.TempDir(), "journal")
+	c.journal = socketJournal{Version: journalVersion, BootID: "test", Namespaces: map[uint64]membership{}, Initialized: true, Peers: []Peer{old}}
+	if err := m.Put(old.Address, c.peerValue(old)); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.stageGateway(m); err == nil {
+		t.Fatal("missing manual hold")
+	}
+	held, err := c.admissionValue(old, c.peerValue(old), "drain")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := m.Put(old.Address, held); err != nil {
+		t.Fatal(err)
+	}
+	before := c.journal
+	if err := c.stageGateway(m); err != nil {
+		t.Fatal(err)
+	}
+	var got [8]byte
+	if err := m.Lookup(old.Address, &got); err != nil || got != held {
+		t.Fatal("changed predecessor", err)
+	}
+	if err := m.Lookup(next.Address, &got); err != nil || got != c.peerValue(next) {
+		t.Fatal("new gateway not held", err)
+	}
+	c.journal = before
+	if err := c.stageGateway(m); err == nil {
+		t.Fatal("accepted unjournaled addition")
+	}
+	c.journal.PendingAdd = c.peers
+	if err := c.stageGateway(m); err != nil {
+		t.Fatal("resume after insertion", err)
+	}
+	j, err := readJournal(c.cfg.Journal)
+	if err != nil || j.PendingAdd != nil || len(j.Peers) != 2 || j.Peers[0] != next || j.Peers[1] != old {
+		t.Fatal("staging not durable", err)
+	}
+}

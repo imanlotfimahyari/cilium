@@ -55,7 +55,7 @@ respective checkpoints.
 | Datapath | Direct-pod IPv4/TCP over VXLAN or Geneve. IPv4/TCP LoadBalancer VIPs over Geneve or VXLAN with `externalTrafficPolicy: Cluster`. Use IPv4 underlay, veth/TCX, BPF host routing and kube-proxy replacement. Disable DSR on both overlays |
 | Selection | Newly created eligible synchronous CNI endpoints; recreate existing pods to opt in; install hooks before listening |
 | Peers | Exact configured outer IP/tunnel MAC pairs; client ranges separate from node/pod/Service ranges; underlay must enforce trusted origins |
-| Configuration lifecycle | Startup-only flag; explicit agent rollout; peer admission can pause live via the agent shell or on restart via Helm; identity and address remain frozen; same-gateway MAC rotation requires both holds; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
+| Configuration lifecycle | Startup-only flag; explicit agent rollout; peer admission can pause live via the agent shell or on restart via Helm; existing addresses and identities remain pinned; one held successor may be staged; same-gateway MAC rotation requires both holds; physically drain selected pods before disable, tunnel protocol changes, peer reconfiguration or rollback |
 | State compatibility | Canonical map schema 13 and journal format 2. Drain and disable schema 12 or earlier with the previous binary before upgrading. Ingress and backend nodes must use the same relay format. Restore requires compatible map IDs, program tags, hooks, boot and history |
 
 Exact peer matching relies on trusted underlay origins. Configure underlay
@@ -200,6 +200,25 @@ downgrade. A full disable removes pins. No cluster-wide transaction is implied.
 Packets already admitted may still complete. Status samples reverse reservations
 (including pending and quarantined entries), not sockets; counts can change
 during the scan. Verify workload drain separately. This does not migrate flows.
+
+### Stage a successor gateway IP
+
+This changes admission for **new** flows. It does not move connections or
+revoke trust in the old gateway. Keep the old IP under your control until
+a full drain and disable removes it. Requires one free gateway slot.
+
+1. Manually drain the old IP on every node. Keep existing traffic on it.
+2. Keep all existing entries unchanged and add one trusted peer to the
+   endpoint, MAC and CIDR lists. Keep client routing consistent. Use the same
+   tenant slot, label and permissions. Include both IPs in `drainingPeers`.
+   Exactly one existing matching predecessor must be held in configuration.
+   Do not combine with other changes. Roll agents and check both holds.
+3. If interrupted after intent was written, retry the same configuration.
+   After all nodes agree, remove only the new IP from `drainingPeers`,
+   roll again, check status, then send new connections to it.
+4. For rollback, hold the new address first, then release both holds on
+   the old one. Keep both peer entries. Removal still needs drain/disable;
+   an admission hold does not fence an untrusted or decommissioned device.
 
 ### Same-gateway MAC rotation
 
