@@ -340,7 +340,7 @@ func TestGatewayRemoval(t *testing.T) {
 	b := a
 	b.Address[3]++
 	b.MAC[1]++
-	j := socketJournal{Initialized: true, Peers: []Peer{a, b}}
+	j := socketJournal{WorkloadDrain: true, Initialized: true, Peers: []Peer{a, b}}
 	c := Controller{peers: []Peer{b}, draining: map[[4]byte]bool{b.Address: true}}
 	reject := func() {
 		t.Helper()
@@ -348,6 +348,9 @@ func TestGatewayRemoval(t *testing.T) {
 			t.Fatal("unsafe gateway removal accepted")
 		}
 	}
+	j.WorkloadDrain = false
+	reject()
+	j.WorkloadDrain = true
 	if p, err := c.removal(j); err != nil || p != a {
 		t.Fatal(p, err)
 	}
@@ -372,4 +375,28 @@ func TestGatewayRemoval(t *testing.T) {
 	c.peers = []Peer{a, b}
 	c.draining[a.Address] = true
 	reject()
+}
+
+func TestWorkloadDrainRecovery(t *testing.T) {
+	c := Controller{runtimeReady: true, bundle: &SocketBundle{}, cfg: ControllerConfig{Journal: t.TempDir() + "/journal"}}
+	c.journal = socketJournal{Version: journalVersion, BootID: "test", WorkloadDrain: true, Namespaces: map[uint64]membership{
+		1: {EndpointRegistration: EndpointRegistration{Cookie: 1}, Phase: "ready"},
+		2: {EndpointRegistration: EndpointRegistration{Cookie: 2}, Phase: "preparing"}}}
+	if err := writeJournal(c.cfg.Journal, c.journal); err != nil {
+		t.Fatal(err)
+	}
+	j, err := readJournal(c.cfg.Journal)
+	if err != nil || j.allowRegistration(1) != nil || j.allowRegistration(2) == nil || j.allowRegistration(3) == nil {
+		t.Fatal("lost workload admission fence", err)
+	}
+	if _, err := c.workloadDrain("end"); err != nil {
+		t.Fatal(err)
+	}
+	j, err = readJournal(c.cfg.Journal)
+	if err != nil || j.allowRegistration(3) != nil {
+		t.Fatal("release not durable", err)
+	}
+	if _, err := c.workloadDrain("begin"); err == nil {
+		t.Fatal("fenced without gateway holds")
+	}
 }

@@ -85,6 +85,19 @@ func gatewayCommands(c *Controller) hive.ScriptCmdsOut {
 		return hive.NewScriptCmds(nil)
 	}
 	return hive.NewScriptCmds(map[string]script.Cmd{
+		"vtep/workload-drain": script.Command(script.CmdUsage{
+			Summary: "Fence new registrations or verify namespace and ownership drain",
+			Args:    "begin|status|end",
+		}, func(s *script.State, args ...string) (script.WaitFunc, error) {
+			if len(args) != 1 {
+				return nil, fmt.Errorf("expected begin, status or end")
+			}
+			msg, err := c.workloadDrain(args[0])
+			if msg != "" {
+				s.Logf("%s\n", msg)
+			}
+			return nil, err
+		}),
 		"vtep/retire-remote": script.Command(script.CmdUsage{
 			Summary: "Quarantine remote TCP or permanent UDP bindings after independently confirming endpoint retirement",
 			Args:    "PEER NODE POD confirm-retired|confirm-udp-retired",
@@ -325,7 +338,7 @@ func (c *Controller) stageGateway(m *ebpf.Map) error {
 // the tenant slot alive so its pinned permissions need no concurrent edits.
 func (c *Controller) removal(j socketJournal) (Peer, error) {
 	bad := fmt.Errorf("gateway removal requires drained namespaces, one removed address and unchanged held survivors with a matching tenant")
-	if !j.Initialized || j.PendingMAC != nil || j.PendingAdd != nil || len(j.Namespaces) != 0 ||
+	if !j.WorkloadDrain || !j.Initialized || j.PendingMAC != nil || j.PendingAdd != nil || len(j.Namespaces) != 0 ||
 		len(j.RetiredPeers) >= 64 || len(j.Peers) != len(c.peers)+1 || len(c.peers) == 0 {
 		return Peer{}, bad
 	}
@@ -442,4 +455,66 @@ func (c *Controller) removeGateway(m *ebpf.Map) error {
 	}
 	c.journal = done
 	return nil
+}
+
+func (j socketJournal) allowRegistration(cookie uint64) error {
+	if j.WorkloadDrain && j.Namespaces[cookie].Phase != "ready" {
+		return fmt.Errorf("VTEP workload drain blocks new endpoint registrations")
+	}
+	return nil
+}
+
+// The deployment holds stop new peer reservations. This independent durable
+// fence prevents synchronous CNI ADD from racing a successful drain check.
+func (c *Controller) workloadDrain(action string) (string, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if !c.runtimeReady || c.closed || c.gcErr != nil || c.bundle == nil {
+		return "", fmt.Errorf("VTEP runtime unavailable")
+	}
+	switch action {
+	case "begin", "status":
+		if len(c.peers) == 0 {
+			return "", fmt.Errorf("no configured gateways")
+		}
+		for _, p := range c.peers {
+			if !c.draining[p.Address] {
+				return "", fmt.Errorf("configure drainingPeers for every gateway first")
+			}
+			var v [8]byte
+			if err := c.bundle.maps[SocketPeerMap].Lookup(p.Address, &v); err != nil {
+				return "", err
+			}
+			want, err := c.admissionValue(p, v, "status")
+			if err != nil || want != v {
+				return "", fmt.Errorf("gateway is not held as configured")
+			}
+		}
+	case "end":
+	default:
+		return "", fmt.Errorf("expected begin, status or end")
+	}
+	if action == "status" {
+		if !c.journal.WorkloadDrain {
+			return "fenced=false ready=false", fmt.Errorf("begin workload drain first")
+		}
+		if err := c.collectLocked(); err != nil {
+			return "", err
+		}
+		n := len(c.journal.Namespaces)
+		if n != 0 {
+			return fmt.Sprintf("fenced=true ready=false namespaces=%d", n), ErrSocketRollbackRequiresQuiescence
+		}
+		if err := c.checkGatewayQuiescence(); err != nil {
+			return "fenced=true ready=false namespaces=0", err
+		}
+		return "fenced=true ready=true namespaces=0 tracking_maps_empty=true", nil
+	}
+	next := c.journal
+	next.WorkloadDrain = action == "begin"
+	if err := writeJournal(c.cfg.Journal, next); err != nil {
+		return "", err
+	}
+	c.journal = next
+	return fmt.Sprintf("fenced=%t", next.WorkloadDrain), nil
 }

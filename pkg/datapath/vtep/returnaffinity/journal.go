@@ -72,6 +72,7 @@ type socketJournal struct {
 	Initialized    bool
 	Disabled       bool
 	Peers          []Peer
+	WorkloadDrain  bool      `json:",omitempty"`
 	RetiredPeers   [][4]byte `json:",omitempty"`
 	PendingRemoval *Peer     `json:",omitempty"`
 	PendingAdd     []Peer    `json:",omitempty"`

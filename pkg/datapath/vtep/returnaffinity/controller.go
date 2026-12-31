@@ -78,6 +78,13 @@ func (c *Controller) checkRotation(j socketJournal) error {
 			return fmt.Errorf("retired gateway address cannot be reused until disable")
 		}
 	}
+	if j.WorkloadDrain {
+		for _, p := range c.peers {
+			if !c.draining[p.Address] {
+				return fmt.Errorf("release workload drain before removing peer holds")
+			}
+		}
+	}
 	if j.PendingRemoval != nil || len(c.peers) < len(j.Peers) {
 		_, err := c.removal(j)
 		return err
@@ -386,6 +393,7 @@ func (c *Controller) Start() (err error) {
 		j.PendingAdd = nil
 		j.PendingRemoval = nil
 		j.RetiredPeers = nil
+		j.WorkloadDrain = false
 		j.Disabled, j.Initialized = true, false
 		if j.BootID != boot {
 			j.Namespaces = make(map[uint64]membership)
@@ -645,6 +653,9 @@ func (c *Controller) Prepare(r EndpointRegistration) error {
 	if r.Cookie == 0 || r.HostIfindex == 0 || r.NamespacePath == "" || r.ContainerInterface == "" {
 		return fmt.Errorf("incomplete CNI namespace registration")
 	}
+	if err := c.journal.allowRegistration(r.Cookie); err != nil {
+		return err
+	}
 	if c.journal.retired(r.Cookie) {
 		return fmt.Errorf("retired VTEP namespace incarnation cannot be reused")
 	}
@@ -697,6 +708,9 @@ func (c *Controller) Commit(cookie uint64) error {
 	m, ok := c.journal.Namespaces[cookie]
 	if !ok || (m.Phase != "preparing" && m.Phase != "ready") {
 		return fmt.Errorf("unprepared VTEP namespace")
+	}
+	if err := c.journal.allowRegistration(cookie); err != nil {
+		return err
 	}
 	if err := c.checkQueue(m); err != nil {
 		return err

@@ -435,7 +435,7 @@ func TestPrivilegedGatewayRemoval(t *testing.T) {
 	b := Peer{Address: [4]byte{192, 0, 2, 2}, MAC: [6]byte{2, 2}}
 	c := Controller{peers: []Peer{b}, draining: map[[4]byte]bool{b.Address: true}, bundle: &SocketBundle{maps: map[string]*ebpf.Map{}}}
 	c.cfg.Journal = filepath.Join(t.TempDir(), "journal")
-	before := socketJournal{Version: journalVersion, BootID: "test", Namespaces: map[uint64]membership{}, Initialized: true, Peers: []Peer{a, b}}
+	before := socketJournal{Version: journalVersion, BootID: "test", Namespaces: map[uint64]membership{}, WorkloadDrain: true, Initialized: true, Peers: []Peer{a, b}}
 	c.journal = before
 	for _, spec := range sizedSocketMapSpecs(4, 4) {
 		if spec.Type != ebpf.Hash {

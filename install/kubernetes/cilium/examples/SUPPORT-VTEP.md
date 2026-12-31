@@ -224,8 +224,14 @@ a full drain and disable removes it. Requires one free gateway slot.
 
 This is a maintenance operation, not a live migration. Fence the old IP
 externally and keep senders stopped. Manually drain that IP, configure
-all peers in `drainingPeers`, and roll the agents. Retire selected pods
-on each participating node and allow collection to finish. Socket storage
+all peers in `drainingPeers`, and roll the agents. On each node run
+`cilium-dbg shell -- vtep/workload-drain begin`. This persists a CNI admission
+hold across restarts. It rejects new registrations and pending commits;
+already-ready endpoints may still revalidate. Move workloads off the node
+using the normal Kubernetes eviction process, respecting disruption budgets.
+Run `cilium-dbg shell -- vtep/workload-drain status` until it succeeds with
+`ready=true`. The command runs normal collection and reports remaining
+namespaces or the first nonempty tracking map. It never force-clears state. Socket storage
 cannot be enumerated by gateway, so removal requires **no selected namespaces**
 and empty tracking hashes, including both Service maps and pending proofs.
 Permanent UDP entries or unconfirmed remote closes can block this procedure.
@@ -233,8 +239,10 @@ Permanent UDP entries or unconfirmed remote closes can block this procedure.
 Remove just the old entry from the endpoint, MAC, CIDR, tenant and drain
 lists, keeping all survivors held and a matching successor with the same
 tenant and permissions. Roll again. If interrupted after intent was saved,
-retry the same configuration. After verifying every node, release the
-survivors and restore workloads. The controller retains all runtime pins
+retry the same configuration. After verifying every node, run
+`cilium-dbg shell -- vtep/workload-drain end` on each node before releasing
+the surviving gateway holds. The same command cancels a drain before removal.
+Release the survivors and restore workloads. The controller retains all runtime pins
 except the removed peer entry. Reuse of that IP or clearing the 64-address
 retirement history requires a drained disable. Do not mix versions during
 a gateway transition.
