@@ -91,6 +91,9 @@ def main():
     p.add_argument("--live-tests", type=Path)
     p.add_argument("--socket-object", type=Path)
     p.add_argument("--cookie-object", type=Path)
+    p.add_argument("--require-remote-preservation", action="store_true",
+                   help="Require remote TCP client preservation on both overlays, with and without SYN cookies")
+    p.add_argument("--handoff6-object", type=Path)
     p.add_argument("--handoff-object", type=Path)
     p.add_argument("--core-object", type=Path)
     p.add_argument("--service-core-object", type=Path)
@@ -139,6 +142,17 @@ def main():
         p.error("--cookie-peer-object requires --live-tests")
     if (args.cookie_runtime_object or args.cookie_core_object) and not args.live_tests:
         p.error("cookie forwarding objects require --live-tests")
+    if args.handoff6_object:
+        if not args.live_tests or args.netkit_l3 or args.netkit_l2:
+            p.error("--handoff6-object requires --live-tests and veth")
+        args.require_test.extend(["TestPrivilegedDirectIPv6/geneve=false", "TestPrivilegedDirectIPv6/geneve=true"])
+    if args.require_remote_preservation:
+        if not (args.live_tests and args.service_core_object and args.service_overlay_object and args.runtime_object):
+            p.error("--require-remote-preservation requires live tests, both Service objects and the runtime object")
+        args.require_test.extend(
+            f"TestPrivileged{overlay}RemoteService/remote-preserved-client-cookies={cookies}"
+            for overlay in ("VXLAN", "Geneve") for cookies in ("false", "true")
+        )
     if args.handoff_object and not args.live_tests:
         p.error("--handoff-object requires --live-tests")
     if args.core_object and not args.live_tests:
@@ -267,6 +281,9 @@ if [ -x /livetest ]; then
   fi
   if [ -f /socket_cookie_core.o ]; then
     export VTEP_RETURN_COOKIE_CORE_OBJECT=/socket_cookie_core.o
+  fi
+  if [ -f /socket_handoff6.o ]; then
+    export VTEP_RETURN_HANDOFF6_OBJECT=/socket_handoff6.o
   fi
   if [ -f /socket_handoff.o ]; then
     export VTEP_RETURN_HANDOFF_OBJECT=/socket_handoff.o
@@ -410,6 +427,8 @@ poweroff -f
                     out.write(entry("bin/" + name, stat.S_IFLNK | 0o777, b"/usr/sbin/xtables-legacy-multi"))
             if args.socket_object:
                 out.write(entry("socket_identity.o", stat.S_IFREG | 0o644, args.socket_object.read_bytes()))
+            if args.handoff6_object:
+                out.write(entry("socket_handoff6.o", stat.S_IFREG | 0o644, args.handoff6_object.read_bytes()))
             if args.handoff_object:
                 out.write(entry("socket_handoff.o", stat.S_IFREG | 0o644, args.handoff_object.read_bytes()))
             for obj in sorted(args.bpf_dir.glob("*.o")):

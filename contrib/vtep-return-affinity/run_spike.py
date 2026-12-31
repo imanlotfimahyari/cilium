@@ -59,6 +59,7 @@ def main():
              "-Wno-unknown-warning-option", "-ftrap-function=__undefined_trap"]
     sources = {
         "bpf_vtep_return.o": "bpf/bpf_vtep_return.c",
+        "socket_handoff6.o": "contrib/vtep-return-affinity/live/testdata/socket_handoff6.c",
         "socket_handoff.o": "contrib/vtep-return-affinity/live/testdata/socket_handoff.c",
         "socket_core.o": "contrib/vtep-return-affinity/live/testdata/socket_core.c",
         "socket_service_core.o": "contrib/vtep-return-affinity/live/testdata/socket_service_core.c",

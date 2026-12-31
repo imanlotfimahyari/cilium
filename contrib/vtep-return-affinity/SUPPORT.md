@@ -355,6 +355,24 @@ the accepted socket's owner, exchanges data, and checks TCP_INFO SYN-data
 acknowledgment over VXLAN and Geneve. Privileged execution remains pending;
 compilation and option-parser tests alone do not prove early delivery.
 
+## Isolated IPv6 and remote TCP validation
+
+`run_spike.py` builds `socket_handoff6.o`. Add `--handoff6-object PATH`
+to a veth VM run with `--live-tests`. The runner requires both VXLAN and
+Geneve subtests of `TestPrivilegedDirectIPv6`. The private fixture uses IPv6
+TCP inside an IPv4 tunnel. Two peers use the same client address and different
+ports. The test checks the actual socket cookie, selected peer, client address
+and return data. It uses a test policy map, fixed IPv6 endpoints, no extension
+headers, no early data and a separate ticket ABI. Do not load it into the
+agent. The production chart and agent remain IPv4-only.
+
+For remote IPv4 TCP client preservation use `--require-remote-preservation`
+with `--live-tests`, `--service-core-object`, `--service-overlay-object` and
+`--runtime-object`. This requires four executed cases: VXLAN and Geneve,
+each with ordinary and forced-cookie handshakes. A focused test filter that
+omits any case fails validation. These are isolated network namespaces,
+not Kubernetes nodes.
+
 ## Netkit L2 and L3 validation paths
 
 For L3 use `bpf.datapathMode=netkit` and `--netkit-l3` instead of the L2

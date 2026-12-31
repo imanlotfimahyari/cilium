@@ -1166,3 +1166,73 @@ func TestPrivilegedSocketHandoff(t *testing.T) {
 		}
 	})
 }
+
+// TestPrivilegedDirectIPv6 exercises IPv6 over IPv4 VTEPs in the isolated
+// handoff driver. No agent, Service translation or production policy is used.
+func TestPrivilegedDirectIPv6(t *testing.T) {
+	testutils.PrivilegedTest(t)
+	object := os.Getenv("VTEP_RETURN_HANDOFF6_OBJECT")
+	if object == "" || os.Getenv("VTEP_RETURN_ISOLATED_VM") != "1" {
+		t.Skip("requires --handoff6-object in isolated VM")
+	}
+	if useNetkit() {
+		t.Fatal("IPv6 fixture requires veth")
+	}
+	pod, client := net.ParseIP("2001:db8::a"), net.ParseIP("2001:db8::9")
+	configure := func(dev netlink.Link, local, remote net.IP, mac net.HardwareAddr) error {
+		index := dev.Attrs().Index
+		host := func(ip net.IP) *net.IPNet { return &net.IPNet{IP: ip, Mask: net.CIDRMask(128, 128)} }
+		if err := netlink.AddrAdd(dev, &netlink.Addr{IPNet: host(local), Flags: unix.IFA_F_NODAD}); err != nil {
+			return err
+		}
+		if err := netlink.RouteAdd(&netlink.Route{LinkIndex: index, Dst: host(remote), Src: local, Scope: netlink.SCOPE_LINK}); err != nil {
+			return err
+		}
+		return netlink.NeighSet(&netlink.Neigh{LinkIndex: index, IP: remote, HardwareAddr: mac, State: netlink.NUD_PERMANENT})
+	}
+	for _, geneve := range []bool{false, true} {
+		t.Run(fmt.Sprintf("geneve=%t", geneve), func(t *testing.T) {
+			f := newHandoffListenerFixtureWithTunnel(t, object, true, geneve)
+			if f.collection.Maps["cilium_vtep_admit4"].ValueSize() != 72 {
+				t.Fatal("wrong ticket ABI")
+			}
+			if err := f.podNS.Do(func() error { return configure(f.pod.remote, pod, client, f.pod.host.Attrs().HardwareAddr) }); err != nil {
+				t.Fatal(err)
+			}
+			var clients, servers [2]*net.TCPConn
+			for i, ns := range f.peerNS {
+				port := 45000 + i
+				f.policy(t, uint32(port), 3)
+				if err := ns.Do(func() error {
+					if err := configure(f.peerVTEP[i], client, pod, f.nodeVTEP.Attrs().HardwareAddr); err != nil {
+						return err
+					}
+					dialer := net.Dialer{Timeout: 3 * time.Second, LocalAddr: &net.TCPAddr{IP: client, Port: port}}
+					conn, err := dialer.Dial("tcp6", net.JoinHostPort(pod.String(), "8080"))
+					if err != nil {
+						return err
+					}
+					clients[i] = conn.(*net.TCPConn)
+					return nil
+				}); err != nil {
+					t.Fatalf("IPv6 handshake: %v; counters=%+v", err, f.counts(t))
+				}
+				t.Cleanup(func() { clients[i].Close() })
+				f.listener.SetDeadline(time.Now().Add(3 * time.Second))
+				server, err := f.listener.AcceptTCP()
+				if err != nil {
+					t.Fatal(err)
+				}
+				servers[i] = server
+				t.Cleanup(func() { server.Close() })
+				owner := f.owner(t, server)
+				if owner.Peer != wireIP(f.under[i].ip) || owner.Origin != 2 || !server.RemoteAddr().(*net.TCPAddr).IP.Equal(client) {
+					t.Fatal("wrong IPv6 address or peer ownership")
+				}
+			}
+			for _, i := range []int{1, 0, 1} {
+				transferHandoff(t, clients[i], servers[i], fmt.Sprintf("peer-%d", i))
+			}
+		})
+	}
+}

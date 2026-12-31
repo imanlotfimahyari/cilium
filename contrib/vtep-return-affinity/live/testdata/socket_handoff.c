@@ -86,13 +86,26 @@ static __always_inline struct handoff_counters *handoff_count(void)
 	return map_lookup_elem(&handoff_stats, &zero);
 }
 
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+/* Two isolated clients share an IPv6 address behind different IPv4 VTEPs. */
+static __always_inline bool fixture6_pair(const vtep_sock_ip_t *ip, bool reply)
+{
+	const struct vtep_socket_flow pair = {
+		.pod_addr.s6_addr32 = { bpf_htonl(0x20010db8), 0, 0, bpf_htonl(10) },
+		.client_addr.s6_addr32 = { bpf_htonl(0x20010db8), 0, 0, bpf_htonl(9) },
+	};
+
+	return vtep_sock_addresses(&pair, ip, reply);
+}
+#endif
+
 static __always_inline int handoff_ingress(struct __sk_buff *ctx, bool tunneled)
 {
 	struct handoff_counters *count = handoff_count();
 	__u8 pod_mac[6] __align_stack_8;
 #ifndef VTEP_HANDOFF_CILIUM_CORE
 	struct bpf_tunnel_key tunnel = {};
-	struct iphdr ip;
+	vtep_sock_ip_t ip;
 	struct tcphdr tcp;
 	struct ethhdr eth;
 	__u32 port, *verdict;
@@ -127,12 +140,21 @@ static __always_inline int handoff_ingress(struct __sk_buff *ctx, bool tunneled)
 	tail_call_static(ctx, handoff_core_entries, 0);
 	return TC_ACT_SHOT;
 #else
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	if (ctx_load_bytes(ctx, 0, &eth, sizeof(eth)) < 0 || eth.h_proto != bpf_htons(ETH_P_IPV6))
+		return TC_ACT_OK;
+	if (!tunneled || ctx_load_bytes(ctx, sizeof(eth), &ip, sizeof(ip)) < 0 ||
+	    !vtep_sock_tcp(&ip) || !fixture6_pair(&ip, false) ||
+	    ctx_load_bytes(ctx, sizeof(eth) + sizeof(ip), &tcp, sizeof(tcp)) < 0)
+		return TC_ACT_SHOT;
+#else
 	if (ctx_load_bytes(ctx, 0, &eth, sizeof(eth)) < 0 || eth.h_proto != bpf_htons(ETH_P_IP))
 		return TC_ACT_OK;
 	if (ctx_load_bytes(ctx, sizeof(eth), &ip, sizeof(ip)) < 0 || ip.ihl != 5 ||
 	    ip.protocol != IPPROTO_TCP || ip.daddr != bpf_htonl(0xc633640a) ||
 	    ctx_load_bytes(ctx, sizeof(eth) + sizeof(ip), &tcp, sizeof(tcp)) < 0)
 		return TC_ACT_SHOT;
+#endif
 	if (tunneled) {
 		if (ctx_get_tunnel_key(ctx, &tunnel, sizeof(tunnel), 0) < 0 || tunnel.tunnel_id != 2)
 			goto untrusted;
@@ -237,10 +259,12 @@ int handoff_socket(struct bpf_sock_ops *ctx)
 			debug->family = ctx->family;
 			debug->syn_result = get_socket_opt(ctx, IPPROTO_TCP, TCP_BPF_SYN_MAC, &syn, sizeof(syn));
 			debug->saved_token = vtep_socket_decode4(syn.eth.h_source);
+#ifndef VTEP_SOCKET_INET6_FIXTURE
 			debug->saved_local = syn.ip.daddr;
 			debug->saved_remote = syn.ip.saddr;
 			debug->context_local = ctx->local_ip4;
 			debug->context_remote = ctx->remote_ip4;
+#endif
 		}
 	}
 
@@ -264,7 +288,7 @@ int handoff_from_pod(struct __sk_buff *ctx)
 	struct handoff_counters *count = handoff_count();
 	struct bpf_tunnel_key tunnel = {};
 	const struct vtep_socket_peer *destination;
-	struct iphdr ip;
+	vtep_sock_ip_t ip;
 	struct tcphdr tcp;
 	__be32 peer = 0;
 	__u8 pod_mac[6] __align_stack_8;
@@ -273,12 +297,21 @@ int handoff_from_pod(struct __sk_buff *ctx)
 
 	if (!count)
 		return TC_ACT_SHOT;
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	if (ctx->protocol != bpf_htons(ETH_P_IPV6))
+		return TC_ACT_OK;
+	if (ctx_load_bytes(ctx, sizeof(struct ethhdr), &ip, sizeof(ip)) < 0 ||
+	    !vtep_sock_tcp(&ip) || !fixture6_pair(&ip, true) ||
+	    ctx_load_bytes(ctx, sizeof(struct ethhdr) + sizeof(ip), &tcp, sizeof(tcp)) < 0)
+		return TC_ACT_SHOT;
+#else
 	if (ctx_load_bytes(ctx, sizeof(struct ethhdr), &ip, sizeof(ip)) < 0 ||
 	    ip.version != 4 || ip.protocol != IPPROTO_TCP)
 		return TC_ACT_OK;
 	if (ip.ihl != 5 || ip.saddr != bpf_htonl(0xc633640a) ||
 	    ctx_load_bytes(ctx, sizeof(struct ethhdr) + sizeof(ip), &tcp, sizeof(tcp)) < 0)
 		return TC_ACT_SHOT;
+#endif
 	port = bpf_ntohs(tcp.dest);
 	verdict = map_lookup_elem(&handoff_policy, &port);
 	action = vtep_socket_reply4(ctx, handoff_netns_cookie, verdict && (*verdict & 2), &peer);
@@ -305,7 +338,7 @@ int handoff_from_pod(struct __sk_buff *ctx)
 	__sync_fetch_and_add(&count->reply_drop, 1);
 	if (tcp.syn && tcp.ack)
 		__sync_fetch_and_add(&count->synack_drop, 1);
-	if (bpf_ntohs(ip.tot_len) > sizeof(ip) + (__u32)tcp.doff * 4)
+	if (vtep_sock_length(&ip) > sizeof(ip) + (__u32)tcp.doff * 4)
 		__sync_fetch_and_add(&count->data_drop, 1);
 	return TC_ACT_SHOT;
 #endif

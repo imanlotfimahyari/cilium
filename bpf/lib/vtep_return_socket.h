@@ -17,6 +17,9 @@
 #include <bpf/api.h>
 #include <linux/if_ether.h>
 #include <linux/ip.h>
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+#include <linux/ipv6.h>
+#endif
 #include <linux/in.h>
 #include <linux/tcp.h>
 #include "endian.h"
@@ -57,9 +60,24 @@ struct vtep_socket_key {
 	__u64 token;
 };
 
+/* The isolated IPv6 object has private admission maps. Never reuse
+ * their wider values with the production IPv4 bundle.
+ */
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+typedef struct ipv6hdr vtep_sock_ip_t;
+#else
+typedef struct iphdr vtep_sock_ip_t;
+#define vtep_sock_length(ip) bpf_ntohs((ip)->tot_len)
+#endif
+
 struct vtep_socket_flow {
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	struct in6_addr pod_addr;
+	struct in6_addr client_addr;
+#else
 	__be32 pod_addr;
 	__be32 client_addr;
+#endif
 	__be16 pod_port;
 	__be16 client_port;
 	__be32 syn_seq;
@@ -187,6 +205,31 @@ static __always_inline void vtep_socket_encode4(__u64 nonce, __u8 mac[6])
 	mac[5] = (__u8)nonce;
 }
 
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+static __always_inline bool vtep_sock_tcp(const vtep_sock_ip_t *ip)
+{
+	return ip->version == 6 && ip->nexthdr == IPPROTO_TCP;
+}
+
+static __always_inline __u32 vtep_sock_length(const vtep_sock_ip_t *ip)
+{
+	return sizeof(*ip) + bpf_ntohs(ip->payload_len);
+}
+
+static __always_inline bool vtep_sock_addresses(const struct vtep_socket_flow *flow,
+						const vtep_sock_ip_t *ip, bool reply)
+{
+#pragma unroll
+	for (int i = 0; i < 4; i++) {
+		if (flow->pod_addr.s6_addr32[i] != (reply ? ip->saddr.s6_addr32[i] : ip->daddr.s6_addr32[i]) ||
+		    flow->client_addr.s6_addr32[i] != (reply ? ip->daddr.s6_addr32[i] : ip->saddr.s6_addr32[i]))
+			return false;
+	}
+	return true;
+}
+
+#endif
+
 /* Caller has validated the configured outer peer/VNI (or explicit native
  * origin), selected the endpoint, and obtained the normal ingress verdict.
  * This helper changes only Ethernet source bytes: no IP, TCP or client SNAT.
@@ -198,7 +241,7 @@ vtep_socket_admit4(struct __sk_buff *ctx, __u64 netns, __u32 origin,
 	struct vtep_socket_control control, after;
 	struct vtep_socket_ticket ticket = {};
 	struct vtep_socket_key key = { .netns_cookie = netns };
-	struct iphdr ip;
+	vtep_sock_ip_t ip;
 	struct tcphdr tcp;
 	__u8 mac[6] __align_stack_8;
 	__u64 now;
@@ -208,13 +251,20 @@ vtep_socket_admit4(struct __sk_buff *ctx, __u64 netns, __u32 origin,
 	    !vtep_socket_control4(netns, &control))
 		return -EPERM;
 	if (ctx_load_bytes(ctx, sizeof(struct ethhdr), &ip, sizeof(ip)) < 0 ||
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	    !vtep_sock_tcp(&ip) ||
+#else
 	    ip.version != 4 || ip.ihl != 5 || ip.protocol != IPPROTO_TCP ||
 	    (ip.frag_off & bpf_htons(0x3fff)) ||
+#endif
 	    ctx_load_bytes(ctx, sizeof(struct ethhdr) + sizeof(ip), &tcp, sizeof(tcp)) < 0 ||
 	    tcp.doff < 5 || !tcp.syn || tcp.ack || tcp.fin || tcp.rst ||
-	    bpf_ntohs(ip.tot_len) < sizeof(ip) + (__u32)tcp.doff * 4)
+	    vtep_sock_length(&ip) < sizeof(ip) + (__u32)tcp.doff * 4)
 		return -EINVAL;
-	if (bpf_ntohs(ip.tot_len) > sizeof(ip) + (__u32)tcp.doff * 4) {
+	if (vtep_sock_length(&ip) > sizeof(ip) + (__u32)tcp.doff * 4) {
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+		return -EINVAL;
+#else
 		const struct vtep_socket_peer *gateway;
 
 		if (origin != VTEP_SOCKET_TUNNEL && origin != VTEP_SOCKET_SERVICE)
@@ -224,6 +274,7 @@ vtep_socket_admit4(struct __sk_buff *ctx, __u64 netns, __u32 origin,
 		    !vtep_tfo_cookie4(ctx, sizeof(struct ethhdr) + sizeof(ip) + sizeof(tcp),
 				      (__u32)tcp.doff * 4 - sizeof(tcp)))
 			return -EINVAL;
+#endif
 	}
 	key.token = vtep_socket_nonce4(netns);
 	if (!key.token)
@@ -254,7 +305,7 @@ vtep_socket_admit4(struct __sk_buff *ctx, __u64 netns, __u32 origin,
 
 struct vtep_socket_saved_syn {
 	struct ethhdr eth;
-	struct iphdr ip;
+	vtep_sock_ip_t ip;
 	struct tcphdr tcp;
 } __packed;
 
@@ -263,6 +314,9 @@ vtep_socket_saved4(struct bpf_sock_ops *ctx, __u64 netns,
 		   struct vtep_socket_key *key, struct vtep_socket_ticket *ticket)
 {
 	struct vtep_socket_saved_syn syn = {};
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	vtep_sock_ip_t saved_ip;
+#endif
 	struct vtep_socket_control control;
 	const struct vtep_socket_ticket *found;
 	int ret;
@@ -272,12 +326,27 @@ vtep_socket_saved4(struct bpf_sock_ops *ctx, __u64 netns,
 	 * headers still contain all fields used for binding the ticket.
 	 */
 	if ((ret < (int)sizeof(syn) && ret != -VTEP_SOCKET_ENOSPC) ||
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	    !syn.tcp.syn || syn.tcp.ack ||
+	    syn.eth.h_proto != bpf_htons(ETH_P_IPV6) || syn.ip.version != 6 ||
+	    syn.ip.nexthdr != IPPROTO_TCP || syn.tcp.fin || syn.tcp.rst ||
+	    syn.tcp.doff < 5 || bpf_ntohs(syn.ip.payload_len) != syn.tcp.doff * 4 ||
+#else
 	    syn.eth.h_proto != bpf_htons(ETH_P_IP) || syn.ip.version != 4 || syn.ip.ihl != 5 ||
 	    syn.ip.protocol != IPPROTO_TCP || !syn.tcp.syn || syn.tcp.ack ||
 	    syn.ip.daddr != ctx->local_ip4 || syn.ip.saddr != ctx->remote_ip4 ||
+#endif
 	    syn.tcp.dest != bpf_htons((__u16)ctx->local_port) ||
 	    syn.tcp.source != bpf_htons((__u16)bpf_ntohl(ctx->remote_port)))
 		return false;
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+#pragma unroll
+	for (int i = 0; i < 4; i++) {
+		if (syn.ip.daddr.s6_addr32[i] != ctx->local_ip6[i] ||
+		    syn.ip.saddr.s6_addr32[i] != ctx->remote_ip6[i])
+			return false;
+	}
+#endif
 	key->netns_cookie = netns;
 	key->token = vtep_socket_decode4(syn.eth.h_source);
 	if (!key->token || !vtep_socket_control4(netns, &control))
@@ -286,10 +355,17 @@ vtep_socket_saved4(struct bpf_sock_ops *ctx, __u64 netns,
 	if (!found)
 		return false;
 	*ticket = *found;
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	saved_ip = syn.ip;
+#endif
 	return ticket->generation == control.generation &&
 	       ticket->expires_ns > ktime_get_ns() &&
 	       vtep_socket_origin4(ticket->origin, ticket->peer) &&
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	       vtep_sock_addresses(&ticket->flow, &saved_ip, false) &&
+#else
 	       ticket->flow.pod_addr == syn.ip.daddr && ticket->flow.client_addr == syn.ip.saddr &&
+#endif
 	       ticket->flow.pod_port == syn.tcp.dest && ticket->flow.client_port == syn.tcp.source &&
 	       ticket->flow.syn_seq == syn.tcp.seq;
 }
@@ -345,7 +421,11 @@ static __always_inline int vtep_socket_sockops4(struct bpf_sock_ops *ctx)
 	__u64 netns = get_netns_cookie(ctx), previous;
 	int save = 2, ret;
 
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	if (ctx->family != AF_INET6 || !vtep_socket_control4(netns, &control))
+#else
 	if (!vtep_socket_ipv4_context4(ctx) || !vtep_socket_control4(netns, &control))
+#endif
 		return 1;
 	if (ctx->op == BPF_SOCK_OPS_TCP_LISTEN_CB) {
 		ret = set_socket_opt(ctx, IPPROTO_TCP, VTEP_SOCKET_TCP_SAVE_SYN, &save, sizeof(save));
@@ -460,14 +540,18 @@ vtep_socket_reply4(struct __sk_buff *ctx, __u64 netns, bool policy_allowed, __be
 	struct vtep_socket_key ticket_key = { .netns_cookie = netns };
 	struct bpf_sock *sk = ctx->sk;
 	struct ethhdr eth;
-	struct iphdr ip;
+	vtep_sock_ip_t ip;
 	struct tcphdr tcp;
 
 	*peer = 0;
 	if (!policy_allowed || !vtep_socket_control4(netns, &control) ||
 	    ctx_load_bytes(ctx, sizeof(struct ethhdr), &ip, sizeof(ip)) < 0 ||
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	    !vtep_sock_tcp(&ip) ||
+#else
 	    ip.version != 4 || ip.ihl != 5 || ip.protocol != IPPROTO_TCP ||
 	    (ip.frag_off & bpf_htons(0x3fff)) ||
+#endif
 	    ctx_load_bytes(ctx, sizeof(struct ethhdr) + sizeof(ip), &tcp, sizeof(tcp)) < 0 ||
 	    tcp.doff < 5)
 		return VTEP_SOCKET_DROP;
@@ -486,7 +570,7 @@ vtep_socket_reply4(struct __sk_buff *ctx, __u64 netns, bool policy_allowed, __be
 		}
 	}
 	if (!tcp.syn || !tcp.ack || tcp.fin || tcp.rst ||
-	    bpf_ntohs(ip.tot_len) != sizeof(ip) + (__u32)tcp.doff * 4)
+	    vtep_sock_length(&ip) != sizeof(ip) + (__u32)tcp.doff * 4)
 		return VTEP_SOCKET_DROP;
 	/* A queue may orphan a request-socket SYN-ACK. Its pre-queue stamp is
 	 * only a lookup token: require the live policy-approved ticket, matching
@@ -509,7 +593,11 @@ vtep_socket_reply4(struct __sk_buff *ctx, __u64 netns, bool policy_allowed, __be
 	if (!request || request->ticket.generation != control.generation ||
 	    (ticket_key.token && request->nonce != ticket_key.token) ||
 	    request->ticket.expires_ns <= ktime_get_ns() ||
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	    !vtep_sock_addresses(&request->ticket.flow, &ip, true) ||
+#else
 	    request->ticket.flow.pod_addr != ip.saddr || request->ticket.flow.client_addr != ip.daddr ||
+#endif
 	    request->ticket.flow.pod_port != tcp.source || request->ticket.flow.client_port != tcp.dest ||
 	    tcp.ack_seq != bpf_htonl(bpf_ntohl(request->ticket.flow.syn_seq) + 1) ||
 	    !vtep_socket_origin4(request->ticket.origin, request->ticket.peer))
@@ -550,11 +638,15 @@ static __always_inline int vtep_socket_stamp_request4(struct __sk_buff *ctx, __u
  */
 static __always_inline int vtep_socket_before_queue4(struct __sk_buff *ctx, __u64 netns)
 {
-	struct iphdr ip;
+	vtep_sock_ip_t ip;
 	struct tcphdr tcp;
 
 	if (ctx_load_bytes(ctx, sizeof(struct ethhdr), &ip, sizeof(ip)) < 0 ||
+#ifdef VTEP_SOCKET_INET6_FIXTURE
+	    !vtep_sock_tcp(&ip) ||
+#else
 	    ip.version != 4 || ip.ihl != 5 || ip.protocol != IPPROTO_TCP ||
+#endif
 	    ctx_load_bytes(ctx, sizeof(struct ethhdr) + sizeof(ip), &tcp, sizeof(tcp)) < 0)
 		return 0;
 	if (tcp.syn && tcp.ack)

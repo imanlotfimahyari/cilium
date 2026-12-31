@@ -42,6 +42,20 @@ class TransitionPreflightTests(unittest.TestCase):
                     self.assertIn(diagnostic, result.stderr)
                     self.assertFalse((root / "run.log").exists())
 
+    def test_packet_evidence_requires_compatible_objects(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for extra, message in [
+                (["--handoff6-object", "test.o"], "requires --live-tests and veth"),
+                (["--handoff6-object", "test.o", "--live-tests", "live", "--netkit-l3"], "requires --live-tests and veth"),
+                (["--require-remote-preservation", "--live-tests", "live"], "both Service objects"),
+            ]:
+                with self.subTest(extra=extra):
+                    result = subprocess.run(self.arguments(root) + extra, capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(message, result.stderr)
+                    self.assertFalse((root / "run.log").exists())
+
     @staticmethod
     def arguments(root):
         return [sys.executable, str(Path(__file__).with_name("privileged_vm.py")),

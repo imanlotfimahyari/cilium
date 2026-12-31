@@ -7,6 +7,7 @@ package live
 import (
 	"encoding/binary"
 	"errors"
+	"fmt"
 	"io"
 	"log/slog"
 	"net"
@@ -60,7 +61,7 @@ func serviceCases(t *testing.T, geneve, remote bool) {
 	}
 	if remote {
 		for _, cookies := range []bool{false, true} {
-			t.Run("remote-preserved-client", func(t *testing.T) {
+			t.Run(fmt.Sprintf("remote-preserved-client-cookies=%t", cookies), func(t *testing.T) {
 				remoteService(t, geneve, cookies, serviceFrontend{"Preserve", 1<<5 | 1<<6, 1 << 12})
 			})
 		}
